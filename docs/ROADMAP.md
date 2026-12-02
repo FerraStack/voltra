@@ -18,6 +18,6 @@ See [RESEARCH.md](RESEARCH.md) for source material and measurement caveats. Volt
 
 - **Multi-vendor hardware validation**: Validate charge-counter behavior, dual-cell batteries, fast-charging taper, and OEM power restrictions across a wider matrix of physical devices and document device-specific quirks.
 - **Session confidence indicators**: Explore empirical confidence ranges based on sample density and variance across multiple independent charging sessions without inventing unverified wear scores.
-- **Local backup & import**: Support explicit user-initiated encrypted or plain SQLite/CSV import so users can migrate history when switching devices without cloud backup.
+- **Encrypted backups**: Local backup and import shipped as a plain-text, checksummed format ([BACKUP_FORMAT.md](BACKUP_FORMAT.md)). Optional password-based encryption (standard KDF + AEAD) and importing a raw SQLite file remain open.
 - **Optional per-app usage attribution**: Evaluate a strictly opt-in `PACKAGE_USAGE_STATS` flow that clearly labels foreground time vs. estimated drain without implying direct per-app electrical measurement.
 - **Additional translations & Play Store readiness**: Expand localization beyond EN/RU and prepare formal `specialUse` foreground service declarations if distributed via Google Play.

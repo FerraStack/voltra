@@ -112,6 +112,9 @@ object Formatters {
         return context.getString(R.string.format_duration_hm, minutes / 60, minutes % 60)
     }
 
+    fun date(time: Long): String =
+        java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM, Locale.getDefault()).format(Date(time))
+
     fun dateTime(time: Long): String =
         SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()).format(Date(time))
 

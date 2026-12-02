@@ -278,4 +278,34 @@
     <string name="widget_temp_label">Temp %1$s</string>
     <string name="widget_health_label">Health %1$d%%</string>
     <string name="widget_preview_detail">Discharging · 14:30 · Temp 31.4 °C · Health 94%</string>
+
+    <!-- Backup & import -->
+    <string name="settings_backup_desc">Backups are plain text and not encrypted. Import a Voltra backup to move your history to this phone.</string>
+    <string name="action_export_backup">Export backup</string>
+    <string name="action_import_backup">Import backup</string>
+    <string name="action_export_sessions_csv">Export sessions CSV</string>
+    <string name="dialog_import_title">Import history backup?</string>
+    <string name="dialog_import_body">%1$d samples from %2$s to %3$s.\n\n%4$d are new on this device and %5$d already exist.\n\nMerge adds the new samples to your history. Replace first deletes the %6$d samples currently on this device.</string>
+    <string name="action_merge">Merge</string>
+    <string name="action_replace_ellipsis">Replace…</string>
+    <string name="dialog_replace_title">Replace all history?</string>
+    <string name="dialog_replace_body">The %1$d samples on this device will be permanently deleted and replaced with the %2$d samples from the backup. This cannot be undone.</string>
+    <string name="action_replace">Replace</string>
+    <string name="msg_backup_saved">Backup saved</string>
+    <string name="msg_sessions_exported">Sessions exported to CSV</string>
+    <string name="msg_import_merged">Added %1$d samples; %2$d were already on this device.</string>
+    <string name="msg_import_replaced">History replaced with %1$d samples.</string>
+    <string name="msg_import_pruned">%1$d samples were outside the retention limits and were not kept.</string>
+    <string name="msg_import_failed">Import failed. Your existing history was not changed.</string>
+    <string name="msg_import_refused">%1$s Your history was not changed.</string>
+    <string name="err_import_not_backup">This file is not a Voltra backup.</string>
+    <string name="err_import_newer">This backup was made by a newer version of Voltra. Update Voltra and try again.</string>
+    <string name="err_import_old">This backup uses a format that is no longer supported.</string>
+    <string name="err_import_truncated">This backup is incomplete; the file was cut short.</string>
+    <string name="err_import_corrupt">This backup is damaged and cannot be imported.</string>
+    <string name="err_import_row">This backup contains an invalid entry (line %1$d).</string>
+    <string name="err_import_too_large">This file is too large to be a Voltra backup.</string>
+    <string name="err_import_empty">This backup contains no samples.</string>
+    <string name="err_import_unreadable">The file could not be read.</string>
+
 </resources>

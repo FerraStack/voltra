@@ -63,6 +63,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.voltra.CsvExport
+import dev.voltra.HistoryBackup
+import dev.voltra.ImportMode
 import dev.voltra.R
 import dev.voltra.ui.screens.HealthScreen
 import dev.voltra.ui.screens.HistoryScreen
@@ -109,6 +111,18 @@ fun VoltraApp(
         if (uri != null) viewModel.exportCsv(uri)
     }
 
+    val backupExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        if (uri != null) viewModel.exportBackup(uri)
+    }
+    val sessionsExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        if (uri != null) viewModel.exportSessionsCsv(uri)
+    }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) viewModel.onImportFilePicked(uri)
+    }
+
     LaunchedEffect(viewModel) {
         viewModel.snackbarMessages.collect { message ->
             snackbarHostState.showSnackbar(message)
@@ -141,6 +155,24 @@ fun VoltraApp(
             viewModel.notifyEmptyExport()
         } else {
             exportLauncher.launch(CsvExport.fileName(current.reading.time))
+        }
+    }
+
+    fun triggerBackupExport() {
+        val current = state.snapshot
+        if (current == null || current.observations.isEmpty()) {
+            viewModel.notifyEmptyExport()
+        } else {
+            backupExportLauncher.launch(HistoryBackup.fileName(current.reading.time))
+        }
+    }
+
+    fun triggerSessionsExport() {
+        val current = state.snapshot
+        if (current == null || current.sessions.isEmpty()) {
+            viewModel.notifyEmptyExport()
+        } else {
+            sessionsExportLauncher.launch(CsvExport.sessionsFileName(current.reading.time))
         }
     }
 
@@ -189,6 +221,61 @@ fun VoltraApp(
                 }
             },
         )
+    }
+
+    state.importPreview?.let { preview ->
+        if (state.confirmReplaceDialog) {
+            AlertDialog(
+                onDismissRequest = viewModel::dismissReplaceConfirmation,
+                title = { Text(stringResource(R.string.dialog_replace_title)) },
+                text = {
+                    Text(stringResource(R.string.dialog_replace_body, preview.existingCount, preview.sampleCount))
+                },
+                confirmButton = {
+                    TextButton(onClick = { viewModel.confirmImport(ImportMode.REPLACE) }) {
+                        Text(stringResource(R.string.action_replace), color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = viewModel::dismissReplaceConfirmation) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                },
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = viewModel::dismissImport,
+                title = { Text(stringResource(R.string.dialog_import_title)) },
+                text = {
+                    Text(
+                        stringResource(
+                            R.string.dialog_import_body,
+                            preview.sampleCount,
+                            Formatters.date(preview.firstMs),
+                            Formatters.date(preview.lastMs),
+                            preview.newCount,
+                            preview.duplicateCount,
+                            preview.existingCount,
+                        ),
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { viewModel.confirmImport(ImportMode.MERGE) }) {
+                        Text(stringResource(R.string.action_merge))
+                    }
+                },
+                dismissButton = {
+                    Row {
+                        TextButton(onClick = viewModel::dismissImport) {
+                            Text(stringResource(R.string.action_cancel))
+                        }
+                        TextButton(onClick = viewModel::requestReplaceImport) {
+                            Text(stringResource(R.string.action_replace_ellipsis), color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                },
+            )
+        }
     }
 
     val currentSnapshot = state.snapshot
@@ -329,6 +416,9 @@ fun VoltraApp(
                             onSelectTemperatureUnit = viewModel::setTemperatureUnit,
                             onSelectRetention = viewModel::requestRetentionChange,
                             onExportCsv = ::triggerCsvExport,
+                            onExportBackup = ::triggerBackupExport,
+                            onExportSessionsCsv = ::triggerSessionsExport,
+                            onImportBackup = { importLauncher.launch(arrayOf("*/*")) },
                             onRequestClearHistory = viewModel::requestClearHistory,
                         )
                     }

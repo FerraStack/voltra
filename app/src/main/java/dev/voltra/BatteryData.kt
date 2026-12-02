@@ -148,6 +148,37 @@ class BatteryRepository internal constructor(
     @Synchronized
     fun observations(): List<Observation> = history.observations()
 
+    /** History plus the retention setting, for writing a backup file. Design capacity and other settings stay local. */
+    @Synchronized
+    fun backupContents(appVersion: String, now: Long = System.currentTimeMillis()): BackupContents =
+        BackupContents(
+            formatVersion = HistoryBackup.FORMAT_VERSION,
+            schemaVersion = HistoryStore.SCHEMA_VERSION,
+            appVersion = appVersion,
+            createdMs = now,
+            retentionDays = history.retentionDays(),
+            samples = history.observations(),
+        )
+
+    @Synchronized
+    fun previewImport(contents: BackupContents): ImportPreview =
+        HistoryBackup.preview(contents, history.sampleTimes())
+
+    /**
+     * Applies an already-validated backup. Serialized with [sample] and [snapshot] so a reading cannot land in the
+     * middle of the import; the capacity estimate is recomputed from the new history on next use.
+     */
+    @Synchronized
+    fun importHistory(
+        contents: BackupContents,
+        mode: ImportMode,
+        now: Long = System.currentTimeMillis(),
+    ): ImportResult {
+        val result = history.importSamples(contents.samples, mode, contents.retentionDays, now)
+        invalidateCapacityCache()
+        return result
+    }
+
     val designCapacity: Int
         get() = prefs.getInt(KEY_DESIGN, 0)
 

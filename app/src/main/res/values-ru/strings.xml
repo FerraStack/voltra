@@ -269,4 +269,34 @@
     <string name="widget_temp_label">Температура %1$s</string>
     <string name="widget_health_label">Здоровье %1$d%%</string>
     <string name="widget_preview_detail">Разряд · 14:30 · Температура 31,4 °C · Здоровье 94%</string>
+
+    <!-- Backup & import -->
+    <string name="settings_backup_desc">Резервные копии хранятся открытым текстом, без шифрования. Импортируйте копию Voltra, чтобы перенести историю на этот телефон.</string>
+    <string name="action_export_backup">Экспортировать копию</string>
+    <string name="action_import_backup">Импортировать копию</string>
+    <string name="action_export_sessions_csv">Экспортировать сессии CSV</string>
+    <string name="dialog_import_title">Импортировать резервную копию?</string>
+    <string name="dialog_import_body">Измерений: %1$d, с %2$s по %3$s.\n\nНовых на этом устройстве: %4$d, уже есть: %5$d.\n\n«Объединить» добавит новые измерения к истории. «Заменить» сначала удалит %6$d измерений, которые сейчас на этом устройстве.</string>
+    <string name="action_merge">Объединить</string>
+    <string name="action_replace_ellipsis">Заменить…</string>
+    <string name="dialog_replace_title">Заменить всю историю?</string>
+    <string name="dialog_replace_body">Измерения на этом устройстве (%1$d) будут удалены без возможности восстановления и заменены измерениями из копии (%2$d).</string>
+    <string name="action_replace">Заменить</string>
+    <string name="msg_backup_saved">Резервная копия сохранена</string>
+    <string name="msg_sessions_exported">Сессии сохранены в CSV</string>
+    <string name="msg_import_merged">Добавлено измерений: %1$d; уже были на устройстве: %2$d.</string>
+    <string name="msg_import_replaced">История заменена, измерений: %1$d.</string>
+    <string name="msg_import_pruned">Не сохранено из-за срока хранения или лимита: %1$d.</string>
+    <string name="msg_import_failed">Не удалось импортировать. Ваша история не изменена.</string>
+    <string name="msg_import_refused">%1$s История не изменена.</string>
+    <string name="err_import_not_backup">Этот файл не является резервной копией Voltra.</string>
+    <string name="err_import_newer">Копия создана более новой версией Voltra. Обновите Voltra и повторите попытку.</string>
+    <string name="err_import_old">Формат этой копии больше не поддерживается.</string>
+    <string name="err_import_truncated">Копия неполная: файл обрезан.</string>
+    <string name="err_import_corrupt">Копия повреждена и не может быть импортирована.</string>
+    <string name="err_import_row">В копии есть некорректная запись (строка %1$d).</string>
+    <string name="err_import_too_large">Файл слишком велик для резервной копии Voltra.</string>
+    <string name="err_import_empty">В копии нет измерений.</string>
+    <string name="err_import_unreadable">Не удалось прочитать файл.</string>
+
 </resources>

@@ -4,17 +4,26 @@ import android.app.Application
 import android.app.NotificationManager
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.voltra.AppPreferences
 import dev.voltra.BackgroundSampling
 import dev.voltra.BatteryRepository
+import dev.voltra.BackupContents
+import dev.voltra.BackupError
+import dev.voltra.BackupException
 import dev.voltra.BatterySnapshot
+import dev.voltra.BuildConfig
 import dev.voltra.ChargeAlert
 import dev.voltra.CsvExport
+import dev.voltra.HistoryBackup
+import dev.voltra.ImportMode
+import dev.voltra.ImportPreview
 import dev.voltra.LowBatteryAlert
 import dev.voltra.MonitorService
 import dev.voltra.R
+import dev.voltra.Sessions
 import dev.voltra.TemperatureAlert
 import dev.voltra.TemperatureUnit
 import dev.voltra.ThemeMode
@@ -29,6 +38,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.Writer
 import java.util.concurrent.atomic.AtomicInteger
 
 enum class NavDestination {
@@ -66,12 +76,21 @@ data class VoltraUiState(
     val setupDismissed: Boolean = false,
     val confirmClearDialog: Boolean = false,
     val pendingRetentionDays: Int? = null,
-)
+    val importBusy: Boolean = false,
+    val importPreview: ImportPreview? = null,
+    val confirmReplaceDialog: Boolean = false,
+) {
+    /** True while a history-changing operation runs; sampling snapshots and other history edits wait. */
+    val historyBusy: Boolean get() = retentionBusy || importBusy
+}
 
 class VoltraViewModel(application: Application) : AndroidViewModel(application) {
     private val app: Application = application
     private val repository: BatteryRepository = BatteryRepository.getInstance(app)
     private val snapshotRevision = AtomicInteger(0)
+
+    /** The validated backup the user is looking at in the import dialog; large, so kept out of UI state. */
+    private var pendingImport: BackupContents? = null
 
     private val _uiState = MutableStateFlow(loadInitialState())
     val uiState: StateFlow<VoltraUiState> = _uiState.asStateFlow()
@@ -187,7 +206,7 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun refresh(userInitiated: Boolean = false) {
-        if (_uiState.value.retentionBusy) return
+        if (_uiState.value.historyBusy) return
         val revision = snapshotRevision.get()
         if (userInitiated) {
             _uiState.update { it.copy(isRefreshing = true) }
@@ -195,7 +214,7 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { repository.snapshot() } }
             result.onSuccess { snapshot ->
-                if (revision == snapshotRevision.get() && !_uiState.value.retentionBusy) {
+                if (revision == snapshotRevision.get() && !_uiState.value.historyBusy) {
                     _uiState.update { state ->
                         val adjustedDays = if (state.chartDays > snapshot.retentionDays) {
                             7.coerceAtMost(snapshot.retentionDays)
@@ -429,6 +448,135 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
             _snackbarMessages.tryEmit(
                 app.getString(if (succeeded) R.string.msg_export_success else R.string.msg_export_failed),
             )
+        }
+    }
+
+    fun exportBackup(uri: Uri) {
+        writeDocument(uri, R.string.msg_backup_saved) { writer ->
+            HistoryBackup.write(writer, repository.backupContents(BuildConfig.VERSION_NAME))
+        }
+    }
+
+    fun exportSessionsCsv(uri: Uri) {
+        writeDocument(uri, R.string.msg_sessions_exported) { writer ->
+            CsvExport.writeSessions(writer, Sessions.group(repository.observations()))
+        }
+    }
+
+    private fun writeDocument(uri: Uri, successMessage: Int, write: (Writer) -> Unit) {
+        viewModelScope.launch {
+            val succeeded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val stream = app.contentResolver.openOutputStream(uri) ?: error("Unable to open output stream")
+                    stream.bufferedWriter().use(write)
+                }.onFailure {
+                    // Do not leave a half-written file behind.
+                    runCatching { DocumentsContract.deleteDocument(app.contentResolver, uri) }
+                }.isSuccess
+            }
+            _snackbarMessages.tryEmit(app.getString(if (succeeded) successMessage else R.string.msg_export_failed))
+        }
+    }
+
+    /** Reads and validates the picked file without touching the history database, then asks the user what to do. */
+    fun onImportFilePicked(uri: Uri) {
+        if (_uiState.value.historyBusy) return
+        _uiState.update { it.copy(importBusy = true) }
+        viewModelScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val stream = app.contentResolver.openInputStream(uri)
+                        ?: throw BackupException(BackupError.UNREADABLE)
+                    val contents = stream.bufferedReader().use { HistoryBackup.read(it) }
+                    contents to repository.previewImport(contents)
+                }
+            }
+            outcome.onSuccess { (contents, preview) ->
+                pendingImport = contents
+                _uiState.update { it.copy(importBusy = false, importPreview = preview) }
+            }.onFailure { error ->
+                pendingImport = null
+                _uiState.update { it.copy(importBusy = false) }
+                _snackbarMessages.tryEmit(app.getString(R.string.msg_import_refused, importErrorText(error)))
+            }
+        }
+    }
+
+    fun dismissImport() {
+        pendingImport = null
+        _uiState.update { it.copy(importPreview = null, confirmReplaceDialog = false) }
+    }
+
+    fun requestReplaceImport() {
+        _uiState.update { it.copy(confirmReplaceDialog = true) }
+    }
+
+    fun dismissReplaceConfirmation() {
+        _uiState.update { it.copy(confirmReplaceDialog = false) }
+    }
+
+    fun confirmImport(mode: ImportMode) {
+        val contents = pendingImport ?: return
+        if (_uiState.value.importBusy) return
+        pendingImport = null
+        _uiState.update { it.copy(importPreview = null, confirmReplaceDialog = false, importBusy = true) }
+        snapshotRevision.incrementAndGet()
+        viewModelScope.launch {
+            val imported = withContext(Dispatchers.IO) {
+                runCatching { repository.importHistory(contents, mode) }
+            }
+            val result = imported.getOrNull()
+            if (result == null) {
+                snapshotRevision.incrementAndGet()
+                _uiState.update { it.copy(importBusy = false) }
+                _snackbarMessages.tryEmit(app.getString(R.string.msg_import_failed))
+                return@launch
+            }
+            val snapshot = withContext(Dispatchers.IO) { runCatching { repository.snapshot() }.getOrNull() }
+            snapshotRevision.incrementAndGet()
+            _uiState.update { state ->
+                state.copy(
+                    snapshot = snapshot ?: state.snapshot,
+                    chartDays = if (snapshot != null && state.chartDays > snapshot.retentionDays) {
+                        7.coerceAtMost(snapshot.retentionDays)
+                    } else {
+                        state.chartDays
+                    },
+                    visibleSessions = 20,
+                    importBusy = false,
+                )
+            }
+            val message = when (mode) {
+                ImportMode.MERGE -> app.getString(R.string.msg_import_merged, result.imported, result.duplicates)
+                ImportMode.REPLACE -> app.getString(R.string.msg_import_replaced, result.total)
+            }
+            _snackbarMessages.tryEmit(
+                if (result.prunedByLimits > 0) {
+                    message + " " + app.getString(R.string.msg_import_pruned, result.prunedByLimits)
+                } else {
+                    message
+                },
+            )
+            if (snapshot == null) refresh()
+        }
+    }
+
+    private fun importErrorText(error: Throwable): String {
+        val backup = error as? BackupException
+        return when (backup?.error) {
+            BackupError.NOT_A_BACKUP -> app.getString(R.string.err_import_not_backup)
+            BackupError.NEWER_FORMAT, BackupError.NEWER_SCHEMA -> app.getString(R.string.err_import_newer)
+            BackupError.UNSUPPORTED_SCHEMA -> app.getString(R.string.err_import_old)
+            BackupError.TRUNCATED -> app.getString(R.string.err_import_truncated)
+            BackupError.INVALID_HEADER,
+            BackupError.COUNT_MISMATCH,
+            BackupError.CHECKSUM_MISMATCH,
+            BackupError.TRAILING_DATA,
+            -> app.getString(R.string.err_import_corrupt)
+            BackupError.INVALID_ROW -> app.getString(R.string.err_import_row, backup?.line ?: 0)
+            BackupError.TOO_LARGE -> app.getString(R.string.err_import_too_large)
+            BackupError.EMPTY -> app.getString(R.string.err_import_empty)
+            BackupError.UNREADABLE, null -> app.getString(R.string.err_import_unreadable)
         }
     }
 }

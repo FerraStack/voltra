@@ -70,6 +70,9 @@ fun SettingsScreen(
     onSelectTemperatureUnit: (TemperatureUnit) -> Unit,
     onSelectRetention: (Int) -> Unit,
     onExportCsv: () -> Unit,
+    onExportBackup: () -> Unit,
+    onExportSessionsCsv: () -> Unit,
+    onImportBackup: () -> Unit,
     onRequestClearHistory: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -374,13 +377,42 @@ fun SettingsScreen(
                     HistoryStore.RETENTION_OPTIONS.forEach { days ->
                         FilterChip(
                             selected = days == retentionDays,
-                            enabled = !state.retentionBusy,
+                            enabled = !state.historyBusy,
                             onClick = { onSelectRetention(days) },
                             label = { Text(stringResource(R.string.format_days, days)) },
                         )
                     }
                 }
                 Spacer(Modifier.height(14.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = stringResource(R.string.settings_backup_desc),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onExportBackup,
+                        enabled = !state.historyBusy,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.action_export_backup))
+                    }
+                    OutlinedButton(
+                        onClick = onImportBackup,
+                        enabled = !state.historyBusy,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.action_import_backup))
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -392,13 +424,20 @@ fun SettingsScreen(
                         Text(stringResource(R.string.action_export_csv))
                     }
                     OutlinedButton(
-                        onClick = onRequestClearHistory,
-                        enabled = !state.retentionBusy,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        onClick = onExportSessionsCsv,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text(stringResource(R.string.action_clear_history))
+                        Text(stringResource(R.string.action_export_sessions_csv))
                     }
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onRequestClearHistory,
+                    enabled = !state.historyBusy,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.action_clear_history))
                 }
             }
 

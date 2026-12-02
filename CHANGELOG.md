@@ -4,6 +4,17 @@ All notable changes to Voltra are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Local history backup and import for moving to a new phone without any cloud service: Settings → History & Data → Export backup / Import backup, through the Android file picker (no storage permission, no network). The versioned plain-text format (`voltra-backup-YYYY-MM-DD.voltra`, with sample count and SHA-256 trailer) is documented in `docs/BACKUP_FORMAT.md`.
+- Import validates the whole file (format, schema version, row ranges, truncation, checksum) before the history database is touched, shows the date range and counts, and offers Merge (de-duplicated by timestamp) or Replace (with a second confirmation). The import runs in a single SQLite transaction, so any failure leaves existing history and retention untouched; backups from a newer Voltra are refused with a clear message.
+- Retention and the 20,000-sample cap are applied inside the import transaction, and background sampling keeps recording normally afterwards.
+- Sessions CSV export (`voltra-sessions-YYYY-MM-DD.csv`) for spreadsheets; the 1.0.0 sample CSV can also be imported.
+
+### Not included
+- Password-based backup encryption is deferred; backups are plain text.
+
 ## [1.0.0] - 2026-11-21
 
 ### Added
