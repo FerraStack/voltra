@@ -1,19 +1,26 @@
 package dev.voltra
 
-import android.app.Instrumentation
+import android.accessibilityservice.AccessibilityService
+import android.app.UiAutomation
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.TypedValue
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import androidx.compose.runtime.MutableState
+import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
@@ -22,12 +29,20 @@ import dev.voltra.ui.NavDestination
 import dev.voltra.ui.VoltraUiState
 import dev.voltra.ui.VoltraViewModel
 import dev.voltra.ui.components.ChartMetric
+import dev.voltra.ui.theme.VoltraDarkColorScheme
+import dev.voltra.ui.theme.VoltraLightColorScheme
 import java.io.File
 import java.util.TimeZone
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeNotNull
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -39,6 +54,9 @@ class UiAuditScreenshotTest {
     private val automation get() = runner.uiAutomation
     private lateinit var activity: MainActivity
     private lateinit var states: MutableStateFlow<VoltraUiState>
+    private lateinit var model: VoltraViewModel
+    private lateinit var revision: AtomicInteger
+    private lateinit var active: MutableState<Boolean>
     private lateinit var frames: File
 
     @Test
@@ -46,6 +64,7 @@ class UiAuditScreenshotTest {
         val args = InstrumentationRegistry.getArguments()
         val profile = args.getString("auditProfile")
         assumeNotNull(profile)
+        assumeTrue(args.getString("auditPaths") != "1")
         require(profile!!.matches(Regex("[a-z0-9-]+")))
         val target = runner.targetContext
         val previousZone = TimeZone.getDefault()
@@ -112,45 +131,313 @@ class UiAuditScreenshotTest {
         }
     }
 
-    private fun installFixture(dark: Boolean) {
+    /**
+     * Changed paths that the direct-state captures above skip: retry after a failed first read,
+     * Back, per-tab scroll, the switch rows, the export and clear row, section headings and chart
+     * ticks that must not be cut, the Health estimate wording, an app theme that differs from the
+     * system theme, and rotation of an open activity. Input goes through real touches and the
+     * system Back action, not through view model calls.
+     */
+    @Test
+    fun exerciseChangedPaths() {
+        val args = InstrumentationRegistry.getArguments()
+        val profile = args.getString("auditProfile")
+        assumeNotNull(profile)
+        assumeTrue(args.getString("auditPaths") == "1")
+        require(profile!!.matches(Regex("[a-z0-9-]+")))
+        val target = runner.targetContext
+        val previousZone = TimeZone.getDefault()
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+        frames = File(target.filesDir, "ui-audit/$profile").apply { mkdirs() }
+        activity = runner.startActivitySync(
+            Intent(target, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as MainActivity
+        try {
+            val dark = args.getString("auditTheme") == "dark"
+            val systemDark = args.getString("auditSystem") == "dark"
+            val russian = args.getString("auditLocale") == "ru"
+            attach()
+            applyFixture(fixtureState(dark, fixture()))
+            val config = activity.resources.configuration
+            assertEquals(args.getString("auditLocale"), config.locales[0].language)
+            assertEquals(args.getString("auditFont")!!.toFloat(), config.fontScale, 0.01f)
+            val night = config.uiMode and Configuration.UI_MODE_NIGHT_MASK
+            assertEquals(
+                if (systemDark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO,
+                night,
+            )
+            // The in-app theme, not the system one, decides the window behind the content.
+            val scheme = if (dark) VoltraDarkColorScheme else VoltraLightColorScheme
+            val windowBackground = activity.window.decorView.background
+            assertTrue(
+                "Window background does not follow the app theme",
+                windowBackground is ColorDrawable && windowBackground.color == scheme.background.toArgb(),
+            )
+            val fixtureSnapshot = requireNotNull(states.value.snapshot)
+
+            // Retry after a failed first read goes through a real touch and a real repository read.
+            onMain { states.value = states.value.copy(snapshot = null, loadFailed = true) }
+            captureAfter("p00-retry-failed", activity.getString(R.string.load_failed_message))
+            tapText(activity.getString(R.string.action_retry), exact = true)
+            await("Retry did not recover from the failed read") {
+                states.value.snapshot != null && !states.value.loadFailed
+            }
+            show(activity.getString(R.string.nav_settings), exact = true)
+            capture("p01-retry-recovered")
+            applyFixture(fixtureState(dark, fixtureSnapshot))
+
+            // Back from a tab returns to Overview and keeps the app open.
+            tapNav(activity.getString(R.string.nav_settings))
+            await("Settings tab was not selected") { states.value.selectedTab == NavDestination.SETTINGS }
+            assertTrue(automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
+            await("Back did not return to Overview") { states.value.selectedTab == NavDestination.OVERVIEW }
+            idle()
+            assertFalse("Back left the app", activity.isFinishing)
+            captureAfter(
+                "p02-back-overview",
+                activity.getString(R.string.cd_charge_gauge, "100%", activity.getString(R.string.state_on_battery)),
+                scroll = true,
+            )
+
+            // Each tab keeps its own scroll position.
+            val clearLabel = activity.getString(R.string.action_clear_history)
+            tapNav(activity.getString(R.string.nav_settings))
+            await("Settings tab was not selected") { states.value.selectedTab == NavDestination.SETTINGS }
+            val clearTop = bounds(show(clearLabel, scroll = true, exact = true)).top
+            tapNav(activity.getString(R.string.nav_health))
+            await("Health tab was not selected") { states.value.selectedTab == NavDestination.HEALTH }
+            tapNav(activity.getString(R.string.nav_settings))
+            await("Settings tab was not selected") { states.value.selectedTab == NavDestination.SETTINGS }
+            val clearAgain = bounds(show(clearLabel, exact = true)).top
+            assertTrue("Settings scroll was lost: $clearTop -> $clearAgain", abs(clearTop - clearAgain) <= 2)
+
+            // Each switch row is one target that toggles from its title.
+            val switchTitle = activity.getString(R.string.settings_background_title)
+            val row = show(switchTitle, scroll = true)
+            assertTrue("The switch row is not a single checkable target", row.isCheckable)
+            val viewport = nodes().filter { it.isScrollable }.map(::bounds).maxByOrNull { it.height() }
+            assertNotNull(viewport)
+            assertTrue("The switch row covers only its switch", bounds(row).width() * 10 >= viewport!!.width() * 6)
+            val wasChecked = row.isChecked
+            capture("p03-switch-before")
+            tap(bounds(row).centerX(), bounds(row).centerY())
+            await("The switch row did not toggle from its title") {
+                show(switchTitle).isChecked != wasChecked
+            }
+            capture("p04-switch-after")
+            tap(bounds(row).centerX(), bounds(row).centerY())
+            await("The switch row did not toggle back") { show(switchTitle).isChecked == wasChecked }
+
+            // Export and clear buttons keep equal heights with whole labels.
+            val exportLabel = activity.getString(R.string.action_export_csv)
+            val export = show(exportLabel, scroll = true, exact = true)
+            val clear = show(clearLabel, scroll = true, exact = true)
+            val exportBounds = bounds(show(exportLabel, exact = true))
+            assertTrue(
+                "Export and clear buttons differ in height: ${exportBounds.height()} vs ${bounds(clear).height()}",
+                abs(exportBounds.height() - bounds(clear).height()) <= 1,
+            )
+            assertNotNull(export)
+            capture("p05-settings-export-clear")
+
+            // Section headings are whole, in both lines of the History and Health tabs.
+            select(NavDestination.HISTORY)
+            assertWhole(show(activity.getString(R.string.section_speed), scroll = true, exact = true), 20f, bold = true)
+            assertWhole(show(activity.getString(R.string.section_speed_sub), scroll = true, exact = true), 12f, bold = false)
+            show(activity.getString(R.string.section_speed), scroll = true, exact = true)
+            capture("p06-history-heading")
+
+            // Signed four-digit ticks are whole on the Current chart.
+            val currents = Triple(-900, -1200, -900)
+            applyFixture(fixtureState(dark, fixture(currentsMa = currents), ChartMetric.CURRENT))
+            select(NavDestination.HISTORY)
+            val (low, high) = ChartMetric.CURRENT.bounds(
+                listOf(currents.first, currents.second, currents.third).map { it.toFloat() },
+                TemperatureUnit.CELSIUS,
+            )
+            val lowTick = ChartMetric.CURRENT.formatAxis(low)
+            val highTick = ChartMetric.CURRENT.formatAxis(high)
+            assertWhole(show(highTick, scroll = true, exact = true), 10f, bold = false)
+            assertWhole(show(lowTick, scroll = true, exact = true), 10f, bold = false)
+            capture("p07-history-current-ticks")
+
+            // Health shows the capacity result as an estimate, known and unavailable.
+            val measured = if (russian) "Измерено" else "Measured"
+            val estimateLabel = activity.getString(R.string.metric_capacity_estimate)
+            applyFixture(fixtureState(dark, fixture()))
+            select(NavDestination.HEALTH)
+            val known = show(estimateLabel, scroll = true)
+            assertTrue(known.text.toString(), known.text.toString().contains(activity.getString(R.string.format_mah, 3888)))
+            assertTrue("An estimate is still labelled as measured", findNow(measured) == null)
+            capture("p08-health-estimate-known")
+            applyFixture(fixtureState(dark, fixture(capacityMah = null)))
+            select(NavDestination.HEALTH)
+            val unknown = show(estimateLabel, scroll = true)
+            assertTrue(unknown.text.toString(), unknown.text.toString().contains(activity.getString(R.string.placeholder_dash)))
+            assertTrue("An estimate is still labelled as measured", findNow(measured) == null)
+            capture("p09-health-estimate-unavailable")
+
+            // Rotate the open activity: the view model survives, the tab and scroll stay.
+            applyFixture(fixtureState(dark, fixtureSnapshot))
+            select(NavDestination.SETTINGS)
+            show(exportLabel, scroll = true, exact = true)
+            rotate(UiAutomation.ROTATION_FREEZE_90, Configuration.ORIENTATION_LANDSCAPE, dark, fixtureSnapshot)
+            assertEquals(NavDestination.SETTINGS, states.value.selectedTab)
+            show(exportLabel, scroll = true, exact = true)
+            show(clearLabel, scroll = true, exact = true)
+            capture("p10-rotated-landscape")
+            rotate(UiAutomation.ROTATION_FREEZE_0, Configuration.ORIENTATION_PORTRAIT, dark, fixtureSnapshot)
+            assertEquals(NavDestination.SETTINGS, states.value.selectedTab)
+            show(exportLabel, scroll = true, exact = true)
+            capture("p11-rotated-portrait")
+        } finally {
+            automation.setRotation(UiAutomation.ROTATION_FREEZE_0)
+            onMain { activity.finish() }
+            TimeZone.setDefault(previousZone)
+        }
+    }
+
+    /** Rotates the open activity and waits for the new instance, which shares the same view model. */
+    private fun rotate(rotation: Int, orientation: Int, dark: Boolean, fixtureSnapshot: BatterySnapshot) {
+        val monitor = runner.addMonitor(MainActivity::class.java.name, null, false)
+        try {
+            assertTrue("Could not rotate the display", automation.setRotation(rotation))
+            val next = monitor.waitForActivityWithTimeout(15_000L) as? MainActivity
+            assertNotNull("The activity was not recreated by the rotation", next)
+            activity = next!!
+        } finally {
+            runner.removeMonitor(monitor)
+        }
+        idle()
+        await("The rotated activity is not in the requested orientation") {
+            activity.resources.configuration.orientation == orientation
+        }
+        attach()
+        // The new activity restarts its own refresh loop on resume; stop and invalidate it, then
+        // restore the fixture readings under the tab the user was on.
         onMain {
-            val model = ViewModelProvider(activity)[VoltraViewModel::class.java]
+            active.value = false
+            revision.incrementAndGet()
+            states.value = states.value.copy(snapshot = fixtureSnapshot, loadFailed = false)
+        }
+        idle()
+    }
+
+    private fun await(message: String, timeoutMs: Long = 5_000L, condition: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        while (!condition()) {
+            if (SystemClock.uptimeMillis() > deadline) error(message)
+            idle()
+            SystemClock.sleep(50L)
+        }
+    }
+
+    private fun tapText(text: String, exact: Boolean = false) {
+        val box = bounds(show(text, exact = exact))
+        tap(box.centerX(), box.centerY())
+    }
+
+    /** Taps the bottom-bar item (or rail item) with [label], not a heading that repeats the word. */
+    private fun tapNav(label: String) {
+        val screen = nodes().firstOrNull()?.let(::bounds) ?: error("No window")
+        val item = nodes().firstOrNull {
+            it.isVisibleToUser && (it.text ?: it.contentDescription)?.toString() == label &&
+                (bounds(it).top > screen.top + screen.height() * 7 / 10 || bounds(it).left < screen.width() / 5)
+        } ?: error("Navigation item not visible: $label")
+        tap(bounds(item).centerX(), bounds(item).centerY())
+    }
+
+    /**
+     * Compose draws a clipped label at the width it was given, so a node narrower than the text's
+     * natural width, on a single line, is a cut label. Wrapped text is whole.
+     */
+    private fun assertWhole(node: AccessibilityNodeInfo, sp: Float, bold: Boolean) {
+        val text = node.text.toString()
+        val paint = Paint().apply {
+            typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, activity.resources.displayMetrics)
+        }
+        val needed = paint.measureText(text)
+        val box = bounds(node)
+        val lineHeight = paint.fontMetrics.descent - paint.fontMetrics.ascent
+        val wrapped = box.height() >= lineHeight * 1.5f
+        assertTrue("'$text' is cut: ${box.width()} px shown, $needed px needed", wrapped || box.width() + 3 >= needed)
+    }
+
+    private fun installFixture(dark: Boolean) {
+        attach()
+        applyFixture(fixtureState(dark, fixture()))
+    }
+
+    /** Wires this test to the activity's view model and stops the activity's own refresh loop. */
+    private fun attach() {
+        onMain {
+            model = ViewModelProvider(activity)[VoltraViewModel::class.java]
             // Keep the actual activity, app theme, insets, navigation and controls. Replace only
             // their data in this debug test, after preventing the activity's scheduled refreshes.
             @Suppress("UNCHECKED_CAST")
-            val active = MainActivity::class.java.getDeclaredField("active").apply { isAccessible = true }
+            active = MainActivity::class.java.getDeclaredField("active").apply { isAccessible = true }
                 .get(activity) as MutableState<Boolean>
             active.value = false
             @Suppress("UNCHECKED_CAST")
             states = VoltraViewModel::class.java.getDeclaredField("_uiState").apply { isAccessible = true }
                 .get(model) as MutableStateFlow<VoltraUiState>
-        }
-        idle()
-        val deadline = SystemClock.uptimeMillis() + 5_000L
-        while (states.value.isRefreshing && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50L)
-        check(!states.value.isRefreshing) { "Initial refresh did not finish" }
-        onMain {
-            states.value = VoltraUiState(
-                snapshot = fixture(),
-                chartMetric = ChartMetric.TEMPERATURE,
-                designCapacity = 3_600,
-                designInput = "3600",
-                chargeAlertEnabled = true,
-                chargeAlertThreshold = 85,
-                tempAlertEnabled = true,
-                tempAlertThreshold = 40,
-                lowAlertEnabled = true,
-                lowAlertThreshold = 15,
-                themeMode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT,
-                temperatureUnit = TemperatureUnit.FAHRENHEIT,
-            )
+            revision = VoltraViewModel::class.java.getDeclaredField("snapshotRevision").apply { isAccessible = true }
+                .get(model) as AtomicInteger
         }
     }
 
-    private fun fixture(): BatterySnapshot {
-        val start = sample(NOW - 30 * 60_000L, 84, 32f)
-        val end = sample(NOW - 5 * 60_000L, 82, 33f)
-        val oldest = sample(NOW - 24 * 60 * 60_000L + 5_000L, 92, 23f)
+    /**
+     * Installs [state] and proves that no refresh begun earlier can replace its readings. The startup
+     * refresh and the activity's refresh do not set `isRefreshing`, so waiting on that flag does not
+     * cover them. Instead every refresh in flight is invalidated by the view model's own revision
+     * counter, and one more is started and invalidated in the same main-thread turn so that a real
+     * repository read is guaranteed to be in flight while the fixture is present.
+     */
+    private fun applyFixture(state: VoltraUiState) {
+        onMain {
+            active.value = false
+            model.refresh()
+            revision.incrementAndGet()
+            states.value = state
+        }
+        val installed = states.value.snapshot
+        val until = SystemClock.uptimeMillis() + 750L
+        while (SystemClock.uptimeMillis() < until) {
+            SystemClock.sleep(50L)
+            assertSame("A stale refresh replaced the fixture readings", installed, states.value.snapshot)
+            assertFalse("A stale refresh reported a load failure", states.value.loadFailed)
+        }
+        idle()
+    }
+
+    private fun fixtureState(
+        dark: Boolean,
+        snapshot: BatterySnapshot,
+        metric: ChartMetric = ChartMetric.TEMPERATURE,
+    ) = VoltraUiState(
+        snapshot = snapshot,
+        chartMetric = metric,
+        designCapacity = 3_600,
+        designInput = "3600",
+        chargeAlertEnabled = true,
+        chargeAlertThreshold = 85,
+        tempAlertEnabled = true,
+        tempAlertThreshold = 40,
+        lowAlertEnabled = true,
+        lowAlertThreshold = 15,
+        themeMode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT,
+        temperatureUnit = TemperatureUnit.FAHRENHEIT,
+    )
+
+    /** [currentsMa] replaces the three sample currents (oldest, start, end) in milliamps. */
+    private fun fixture(
+        currentsMa: Triple<Int, Int, Int>? = null,
+        capacityMah: Int? = 3888,
+    ): BatterySnapshot {
+        val start = sample(NOW - 30 * 60_000L, 84, 32f, currentsMa?.second?.times(1000) ?: -420_000)
+        val end = sample(NOW - 5 * 60_000L, 82, 33f, currentsMa?.third?.times(1000) ?: -420_000)
+        val oldest = sample(NOW - 24 * 60 * 60_000L + 5_000L, 92, 23f, currentsMa?.first?.times(1000) ?: -420_000)
         return BatterySnapshot(
             reading = Reading(
                 level = 100, charging = false, full = false, plugged = false, screenOn = true,
@@ -160,7 +447,7 @@ class UiAuditScreenshotTest {
                 time = NOW,
             ),
             estimates = Estimates(
-                remainingMinutes = 332, capacityMah = 3888, healthPercent = 108,
+                remainingMinutes = 332, capacityMah = capacityMah, healthPercent = capacityMah?.let { 108 },
                 screenOnMinutes = 284, screenOffMinutes = 519, dischargeSpeed = 6.2,
                 observedScreenOn = 57, observedScreenOff = 183,
             ),
@@ -170,9 +457,9 @@ class UiAuditScreenshotTest {
         )
     }
 
-    private fun sample(time: Long, level: Int, temp: Float) = Observation(
+    private fun sample(time: Long, level: Int, temp: Float, currentMicroamps: Int = -420_000) = Observation(
         time = time, level = level, plugged = false, charging = false, counter = 3_000_000,
-        temperature = temp, screenOn = true, plugType = 0, currentMicroamps = -420_000, voltageMv = 4100,
+        temperature = temp, screenOn = true, plugType = 0, currentMicroamps = currentMicroamps, voltageMv = 4100,
     )
 
     private fun select(destination: NavDestination) {
@@ -197,8 +484,14 @@ class UiAuditScreenshotTest {
         assertEquals(after, show(label, asDescription = true).stateDescription.toString())
     }
 
-    private fun captureAfter(name: String, text: String, scroll: Boolean = false, seekUp: Boolean = false) {
-        show(text, scroll, seekUp = seekUp)
+    private fun captureAfter(
+        name: String,
+        text: String,
+        scroll: Boolean = false,
+        seekUp: Boolean = false,
+        exact: Boolean = false,
+    ) {
+        show(text, scroll, seekUp = seekUp, exact = exact)
         capture(name)
     }
 
@@ -207,13 +500,14 @@ class UiAuditScreenshotTest {
         scroll: Boolean = false,
         asDescription: Boolean = false,
         seekUp: Boolean = false,
+        exact: Boolean = false,
     ): AccessibilityNodeInfo {
         repeat(if (scroll) 25 else 5) {
             idle()
             val all = nodes()
             val viewport = all.filter { it.isScrollable }
                 .map(::bounds).maxByOrNull { it.height() }?.takeIf { it.height() >= 80 }
-            val match = find(all, text, asDescription)
+            val match = find(all, text, asDescription, exact)
             val matchBounds = match?.let(::bounds)
             if (match != null && (viewport == null ||
                     (fullyInside(viewport, requireNotNull(matchBounds)) && textInside(match, viewport, text)))
@@ -248,11 +542,17 @@ class UiAuditScreenshotTest {
         }
     }
 
-    private fun findNow(text: String) = find(nodes(), text, asDescription = false)
+    private fun findNow(text: String, exact: Boolean = false) = find(nodes(), text, asDescription = false, exact = exact)
 
-    private fun find(all: List<AccessibilityNodeInfo>, text: String, asDescription: Boolean) = all.firstOrNull {
+    private fun find(
+        all: List<AccessibilityNodeInfo>,
+        text: String,
+        asDescription: Boolean,
+        exact: Boolean = false,
+    ) = all.firstOrNull {
         val candidate = if (asDescription) it.contentDescription else it.text ?: it.contentDescription
-        it.isVisibleToUser && candidate?.contains(text) == true
+        it.isVisibleToUser && candidate != null &&
+            (if (exact) candidate.toString() == text else candidate.contains(text))
     }
 
     private fun nodes(): List<AccessibilityNodeInfo> = buildList {

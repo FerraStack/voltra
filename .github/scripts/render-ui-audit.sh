@@ -61,7 +61,7 @@ for viewport in 360x800 540x900 720x960 800x360; do
                 name="${viewport}-${language}-${theme}-${scale/./}"
                 log="$output/$name.log"
                 echo "::group::$name"
-                timeout 65 adb shell am instrument -w -e class dev.voltra.UiAuditScreenshotTest \
+                timeout 65 adb shell am instrument -w -e class dev.voltra.UiAuditScreenshotTest#renderChangedScreens \
                     -e auditProfile "$name" -e auditLocale "$language" -e auditTheme "$theme" \
                     -e auditFont "$scale" -e auditWidth "${viewport%x*}" \
                     dev.voltra.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
@@ -74,5 +74,31 @@ for viewport in 360x800 540x900 720x960 800x360; do
                 echo "::endgroup::"
             done
         done
+    done
+done
+
+# Changed paths on a 360 dp phone: retry, Back, scroll per tab, switch rows, buttons, headings, chart
+# ticks, Health wording and live rotation, with matching and mismatched app and system themes.
+adb shell wm size 360x800
+for language in en ru; do
+    adb shell cmd locale set-app-locales dev.voltra --user 0 --locales "$language"
+    for combo in "light light 1.0" "dark dark 1.0" "light light 2.0" "dark dark 2.0" "dark light 2.0" "light dark 2.0"; do
+        read -r app_theme system_theme scale <<<"$combo"
+        night=no
+        if [[ $system_theme == dark ]]; then night=yes; fi
+        adb shell cmd uimode night "$night"
+        adb shell settings put system font_scale "$scale"
+        adb shell wm user-rotation lock 0
+        name="paths-${language}-app-${app_theme}-system-${system_theme}-${scale/./}"
+        log="$output/$name.log"
+        echo "::group::$name"
+        timeout 240 adb shell am instrument -w -e class dev.voltra.UiAuditScreenshotTest#exerciseChangedPaths \
+            -e auditPaths 1 -e auditProfile "$name" -e auditLocale "$language" -e auditTheme "$app_theme" \
+            -e auditSystem "$system_theme" -e auditFont "$scale" -e auditWidth 360 \
+            dev.voltra.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
+        adb exec-out run-as dev.voltra tar -C files -cf - "ui-audit/$name" | tar -xf - -C "$output"
+        grep -Fq 'OK (1 test)' "$log"
+        test "$(find "$output/ui-audit/$name" -name '*.png' | wc -l)" -eq 12
+        echo "::endgroup::"
     done
 done
