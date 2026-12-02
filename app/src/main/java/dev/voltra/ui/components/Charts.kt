@@ -139,7 +139,9 @@ fun HistoryChart(
     val span = days * 24 * 60 * 60_000L
     val earliest = nowMs - span
 
-    var scrubbedPoint by remember(points, days, metric, temperatureUnit) {
+    // Keyed on the chart settings only: the 15 s refresh builds a new `points` list each time and
+    // must not clear the reading the user is inspecting.
+    var scrubbedPoint by remember(days, metric, temperatureUnit) {
         mutableStateOf<Pair<Observation, Float>?>(null)
     }
 

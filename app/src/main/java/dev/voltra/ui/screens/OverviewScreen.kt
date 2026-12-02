@@ -1,6 +1,7 @@
 package dev.voltra.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -40,6 +41,7 @@ import dev.voltra.ui.components.ChargeGauge
 import dev.voltra.ui.components.MetricCard
 import dev.voltra.ui.components.MetricGrid
 import dev.voltra.ui.components.MetricItem
+import dev.voltra.ui.components.MetricRow
 import dev.voltra.ui.components.NoteText
 import dev.voltra.ui.components.Panel
 import dev.voltra.ui.components.SectionLabel
@@ -56,6 +58,7 @@ fun OverviewScreen(
     onOpenSettings: () -> Unit,
     onDismissSetup: () -> Unit,
     modifier: Modifier = Modifier,
+    scrollState: ScrollState = rememberScrollState(),
 ) {
     val context = LocalContext.current
     val extended = LocalVoltraColors.current
@@ -75,7 +78,7 @@ fun OverviewScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(scrollState),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Column(
@@ -97,6 +100,7 @@ fun OverviewScreen(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f),
                             )
                             IconButton(onClick = onDismissSetup) {
                                 Icon(
@@ -135,11 +139,14 @@ fun OverviewScreen(
                                 fontSize = 21.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                            Text(
-                                text = sourceLabel,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 14.sp,
-                            )
+                            // On battery the source is just "Battery", which repeats the state above.
+                            if (reading.plugged) {
+                                Text(
+                                    text = sourceLabel,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 14.sp,
+                                )
+                            }
                         }
                         Text(
                             text = stringResource(R.string.live_badge),
@@ -154,7 +161,7 @@ fun OverviewScreen(
 
                     ChargeGauge(
                         level = reading.level,
-                        stateDescription = "$stateLabel, $sourceLabel",
+                        stateDescription = if (reading.plugged) "$stateLabel, $sourceLabel" else stateLabel,
                     )
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -263,11 +270,15 @@ fun OverviewScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column {
+                            Column(Modifier.weight(1f)) {
                                 SectionLabel(stringResource(R.string.label_since_observed))
                                 Spacer(Modifier.height(5.dp))
                                 Text(
-                                    text = "${currentSession.start.level}% → ${reading.level}%",
+                                    text = stringResource(
+                                        R.string.format_level_range,
+                                        currentSession.start.level,
+                                        reading.level,
+                                    ),
                                     color = MaterialTheme.colorScheme.onSurface,
                                     fontSize = 22.sp,
                                     fontWeight = FontWeight.Bold,
@@ -333,10 +344,7 @@ fun OverviewScreen(
                     title = stringResource(R.string.section_screen_forecast),
                     subtitle = stringResource(R.string.section_approx),
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
+                MetricRow {
                     MetricCard(
                         title = stringResource(R.string.metric_screen_on),
                         value = estimate.screenOnMinutes?.let { Formatters.estimate(context, it) } ?: dash,

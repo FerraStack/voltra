@@ -1,5 +1,6 @@
 package dev.voltra.ui.screens
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -33,6 +34,7 @@ import dev.voltra.ui.components.ChartMetric
 import dev.voltra.ui.components.DetailLine
 import dev.voltra.ui.components.HistoryChart
 import dev.voltra.ui.components.MetricCard
+import dev.voltra.ui.components.MetricRow
 import dev.voltra.ui.components.NoteText
 import dev.voltra.ui.components.Panel
 import dev.voltra.ui.components.SectionLabel
@@ -47,6 +49,7 @@ fun HistoryScreen(
     onShowMoreSessions: () -> Unit,
     onExportCsv: () -> Unit,
     modifier: Modifier = Modifier,
+    scrollState: ScrollState = rememberScrollState(),
 ) {
     val context = LocalContext.current
     val observations = snapshot.observations
@@ -58,7 +61,7 @@ fun HistoryScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(scrollState),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Column(
@@ -153,10 +156,7 @@ fun HistoryScreen(
                 title = stringResource(R.string.section_speed),
                 subtitle = stringResource(R.string.section_speed_sub),
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+            MetricRow {
                 MetricCard(
                     title = stringResource(R.string.state_charging),
                     value = estimate.chargeSpeed?.let { Formatters.speed(context, it) } ?: dash,
@@ -176,10 +176,7 @@ fun HistoryScreen(
                     title = stringResource(R.string.section_screen_24h),
                     subtitle = stringResource(R.string.section_screen_24h_sub),
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
+                MetricRow {
                     MetricCard(
                         title = stringResource(R.string.screen_on_short),
                         value = Formatters.estimate(context, estimate.observedScreenOn),
@@ -240,9 +237,14 @@ fun HistoryScreen(
                             text = Formatters.sessionType(context, session.charging, session.start.plugged),
                             color = MaterialTheme.colorScheme.onSurface,
                             fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
                         )
                         Text(
-                            text = "${session.start.level}% → ${session.end.level}%",
+                            text = stringResource(
+                                R.string.format_level_range,
+                                session.start.level,
+                                session.end.level,
+                            ),
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold,
                         )

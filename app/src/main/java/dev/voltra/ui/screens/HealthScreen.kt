@@ -1,9 +1,9 @@
 package dev.voltra.ui.screens
 
 import android.os.Build
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -30,6 +31,8 @@ import dev.voltra.ui.VoltraUiState
 import dev.voltra.ui.components.CapacityChart
 import dev.voltra.ui.components.DetailLine
 import dev.voltra.ui.components.MetricCard
+import dev.voltra.ui.components.MetricRow
+import dev.voltra.ui.components.cappedFontSizeSp
 import dev.voltra.ui.components.NoteText
 import dev.voltra.ui.components.Panel
 import dev.voltra.ui.components.SectionLabel
@@ -42,6 +45,7 @@ fun HealthScreen(
     snapshot: BatterySnapshot,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    scrollState: ScrollState = rememberScrollState(),
 ) {
     val context = LocalContext.current
     val extended = LocalVoltraColors.current
@@ -53,7 +57,7 @@ fun HealthScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(scrollState),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Column(
@@ -69,7 +73,8 @@ fun HealthScreen(
                 Text(
                     text = estimate.healthPercent?.let { stringResource(R.string.format_percent, it) } ?: dash,
                     color = MaterialTheme.colorScheme.primary,
-                    fontSize = 58.sp,
+                    fontSize = cappedFontSizeSp(58f, LocalDensity.current.fontScale, 1.3f).sp,
+                    maxLines = 1,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
@@ -96,10 +101,7 @@ fun HealthScreen(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+            MetricRow {
                 MetricCard(
                     title = stringResource(R.string.metric_cycles),
                     value = reading.cycles?.toString() ?: dash,
@@ -128,10 +130,7 @@ fun HealthScreen(
                 title = stringResource(R.string.section_details),
                 subtitle = stringResource(R.string.section_estimate),
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+            MetricRow {
                 MetricCard(
                     title = stringResource(R.string.metric_measured),
                     value = estimate.capacityMah?.let { stringResource(R.string.format_mah, it) } ?: dash,

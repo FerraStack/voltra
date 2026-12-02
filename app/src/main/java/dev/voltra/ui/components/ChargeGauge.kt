@@ -15,6 +15,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -31,7 +32,9 @@ fun ChargeGauge(
     modifier: Modifier = Modifier,
 ) {
     val dash = stringResource(R.string.placeholder_dash)
-    val levelText = if (level >= 0) "$level%" else dash
+    val levelText = if (level >= 0) stringResource(R.string.format_percent, level) else dash
+    // The ring is a fixed 182 dp, so the centre number follows font scale only up to 1.3x.
+    val levelSize = cappedFontSizeSp(48f, LocalDensity.current.fontScale, 1.3f)
     val gaugeDescription = stringResource(R.string.cd_charge_gauge, levelText, stateDescription)
     val trackColor = LocalVoltraColors.current.gaugeTrack
     val progressColor = MaterialTheme.colorScheme.primary
@@ -72,9 +75,11 @@ fun ChargeGauge(
             Text(
                 text = levelText,
                 color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 48.sp,
+                fontSize = levelSize.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-2).sp,
+                maxLines = 1,
+                softWrap = false,
             )
             Text(
                 text = stringResource(R.string.label_charge),
