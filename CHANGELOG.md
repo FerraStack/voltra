@@ -8,9 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - Local history backup and import for moving to a new phone without any cloud service: Settings → History & Data → Export backup / Import backup, through the Android file picker (no storage permission, no network). The versioned plain-text format (`voltra-backup-YYYY-MM-DD.voltra`, with sample count and SHA-256 trailer) is documented in `docs/BACKUP_FORMAT.md`.
-- Import validates the whole file (format, schema version, row ranges, truncation, checksum) before the history database is touched, shows the date range and counts, and offers Merge (de-duplicated by timestamp) or Replace (with a second confirmation). The import runs in a single SQLite transaction, so any failure leaves existing history and retention untouched; backups from a newer Voltra are refused with a clear message.
-- Retention and the 20,000-sample cap are applied inside the import transaction, and background sampling keeps recording normally afterwards.
-- Sessions CSV export (`voltra-sessions-YYYY-MM-DD.csv`) for spreadsheets; the 1.0.0 sample CSV can also be imported.
+- Import validates the whole file (format, schema version, row ranges, truncation, checksum) before the history database is touched, shows the date range and the exact post-limit outcome of Merge and Replace (kept, already present, skipped, deleted), and offers Merge or Replace (with a second confirmation). Samples are matched by their complete row, so distinct readings in the same millisecond are never merged away, and a merge keeps the stored order so clock-rollback sessions stay split. The import runs in a single SQLite transaction that re-plans against the live data and refuses a stale summary or a Replace that would store nothing, so any failure leaves existing history and retention untouched; backups from a newer Voltra (even with changed columns) are refused with a clear message.
+- Retention and the 20,000-sample cap are applied inside the import transaction; rows dated in the future or within two minutes of the import are skipped so they cannot displace live samples, and background sampling keeps recording normally afterwards.
+- Sessions CSV export (`voltra-sessions-YYYY-MM-DD.csv`) for spreadsheets; the 1.0.0 sample CSV can also be imported, merge-only, because it has no integrity data (a last row without a line ending is refused as cut short).
+- Backup and import pickers ask the system for on-device locations only (`EXTRA_LOCAL_ONLY`).
+- Backups the app itself writes always read back: the reader accepts every value the recorder can persist (any positive voltage, any reported temperature, any plug type), and the writer refuses to export a sample the reader could not restore.
 
 ### Not included
 - Password-based backup encryption is deferred; backups are plain text.

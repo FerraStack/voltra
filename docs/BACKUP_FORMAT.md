@@ -2,6 +2,8 @@
 
 Voltra can move battery history to another phone without any cloud service. Everything is user-initiated, offline, and goes through Android's Storage Access Framework (the system file picker), so Voltra needs no storage permission and no network access.
 
+The pickers are opened with `EXTRA_LOCAL_ONLY`, which asks the system to offer on-device locations only. That is a request to the picker, not something Voltra can enforce: if a cloud-backed document provider is chosen anyway (or an app lets you pick one), that provider, not Voltra, handles the file and may use the network. For a fully offline transfer pick a location on the phone (for example Downloads) and move the file with a cable or a local share.
+
 Settings → History & Data offers:
 
 | Action | File written | Purpose |
@@ -33,7 +35,7 @@ timestamp_ms,level_percent,plugged,charging,charge_counter_uAh,temperature_c,dev
 
 ### Header lines
 
-The first line must be exactly `#voltra-backup`. Then `#key=value` lines follow until the column header line. Unknown keys are ignored, so a later writer can add informational keys without a version bump.
+The first line must be exactly `#voltra-backup`. Then `#key=value` lines follow until the column header line. Unknown keys are ignored (they are hashed but never stored), so a later writer can add informational keys without a version bump. At most 32 header lines are accepted.
 
 | Key | Required | Meaning |
 | --- | --- | --- |
@@ -50,16 +52,18 @@ The column header is exactly the header of the CSV export, and every row has exa
 
 | Column | Unit / type | Accepted values |
 | --- | --- | --- |
-| `timestamp_ms` | Unix epoch milliseconds, integer | `1` to `4102444800000` (year 2100). This is the stable merge key. |
+| `timestamp_ms` | Unix epoch milliseconds, integer | any 64-bit integer (the recorder stores whatever the system clock said; dates that are too recent or too old are handled by the import rules below, not by refusing the file) |
 | `level_percent` | percent, integer | `0`–`100` |
 | `plugged` | boolean | `true` / `false` |
 | `charging` | boolean | `true` / `false` |
-| `charge_counter_uAh` | microampere-hours, integer | empty, or `0`–`2147483647` |
-| `temperature_c` | degrees Celsius, decimal | empty, or finite value `-50` to `150` |
+| `charge_counter_uAh` | microampere-hours, integer | empty, or any 32-bit integer |
+| `temperature_c` | degrees Celsius, decimal | empty, or any finite value |
 | `device_interactive` | boolean (screen interactive) | empty, `true`, `false` |
-| `plug_type` | Android raw plug type bitmask, integer | empty, or `0`–`255` |
+| `plug_type` | Android raw plug type bitmask, integer | empty, or any 32-bit integer |
 | `current_ua` | microamperes as stored at measurement time, integer | empty, or any 32-bit integer |
-| `voltage_mv` | millivolts, integer | empty, or `0`–`20000` |
+| `voltage_mv` | millivolts, integer | empty, or `0`–`2147483647` |
+
+These ranges accept every value the recorder can persist (it stores any positive voltage, any temperature the battery service reports, and so on), so a backup Voltra wrote always reads back. The writer checks each row against the reader before writing it; a stored sample that could not be read back makes the export fail with an error instead of producing a file that cannot be restored.
 
 Rows are written in the database's insertion order (oldest first in practice), which is the order Voltra uses to split sessions.
 
@@ -69,31 +73,33 @@ The last line is `#end sha256=<hex>`. The digest is SHA-256 over the UTF-8 bytes
 
 ### Limits
 
-Reading stops with an error when a file has more than 20,000 sample rows (the history cap), is longer than 8 Mi characters, has a line longer than 512 characters, or contains no samples at all (restoring an empty file would only erase history). This keeps a wrong file (for example a photo) from being read into memory.
+Reading stops with an error when a file has more than 20,000 sample rows (the history cap), is longer than 8 Mi characters, has a line longer than 512 characters, has more than 32 header lines, or contains no samples at all (restoring an empty file would only erase history). Header values are kept only for the recognized keys. This keeps a wrong file (for example a photo) from being read into memory.
 
 ## Older and newer files
 
-* **Newer than this app** (`format_version` or `schema_version` above what the installed Voltra supports): refused with a message asking the user to update Voltra. Nothing is read further and the database is not opened for writing.
-* **Older**: a reader maps the older layout to the current one. Today the only older input is the metadata-free **sample CSV** written by Voltra 1.0.0 (`voltra-history-*.csv`): its first line is the column header above and there are no `#` lines, no trailer, and no retention. It is imported as legacy format 0: samples only, the device's retention setting is kept, and a truncation at a line boundary cannot be detected (a cut inside a row is still rejected by row validation). When the database schema or this layout changes, the reader fills new columns with "unknown" for older files.
+* **Newer than this app** (`format_version` or `schema_version` above what the installed Voltra supports): refused with a message asking the user to update Voltra. The version lines are judged before the column header, so a newer file whose columns changed still gets this message instead of a generic "damaged" error. Nothing is read further and the database is not opened for writing.
+* **Older**: a reader maps the older layout to the current one. Today the only older input is the metadata-free **sample CSV** written by Voltra 1.0.0 (`voltra-history-*.csv`): its first line is the column header above and there are no `#` lines, no trailer, and no retention. It is imported as legacy format 0: samples only, the device's retention setting is kept. Because it has no count or checksum, a cut at a row boundary cannot be detected; a file whose last row has no line ending (that writer ends every row with `\n`) is refused as truncated, and a legacy file can **only be merged, never used to replace history**. When the database schema or this layout changes, the reader fills new columns with "unknown" for older files.
 
 ## Import behaviour
 
 1. The whole file is read and validated in memory **before** the history database is opened for writing. Any failure (not a backup, newer version, unsupported version, truncated, checksum mismatch, count mismatch, a row out of range, too large) stops here with a message and the existing history is untouched.
-2. Voltra shows a summary: sample count, date range, retention setting, how many samples are new on this device and how many already exist.
-3. The user chooses **Merge** or **Replace**. Replace additionally requires a second explicit confirmation because it deletes the current history.
-4. Everything the import changes happens in **one SQLite transaction**. Any error rolls the transaction back and leaves the previous history and retention setting as they were.
+2. Voltra shows a summary: sample count, date range, and for each choice the exact outcome after all limits: how many samples would be kept, how many are already on this device, how many are skipped (too recent or future-dated, outside the retention window, over the size cap), and how many existing samples Replace would delete. Choices that would store nothing are not offered.
+3. The user chooses **Merge** or **Replace** (Replace is not offered for a legacy CSV). Replace additionally requires a second explicit confirmation because it deletes the current history.
+4. Everything the import changes happens in **one SQLite transaction**. The plan is computed again inside that transaction from the rows and retention actually stored at that moment. If the samples that would be kept or the retention setting differ from what the dialog showed (for example the retention setting changed, or time moved a sample outside the window), nothing is written and the user is shown the new summary. A Replace that would keep zero samples is refused. Any error rolls the transaction back and leaves the previous history and retention setting as they were.
 
 ### Merge
 
-The dedupe key is `timestamp_ms`: an imported row whose timestamp already exists on the device (or appears earlier in the same file) is skipped, so importing the same backup twice adds nothing. Remaining rows are combined with the existing rows and the history is stored in timestamp order, so charge/discharge sessions stay correct across the join. The retention setting becomes the larger of the device's and the backup's, so a merge never shortens retention.
+The identity of a sample is its **complete row** (all ten columns), not its timestamp: the recorder can store two different readings in the same millisecond and both are real. An imported row is skipped only when an identical row is already stored, matched one for one (identical rows inside the file are matched against stored copies the same way), so importing the same backup twice adds nothing and no distinct reading is lost. A legacy CSV has the same ten columns and uses the same rule.
+
+New rows are woven in by time, but the stored rows are **never reordered**: the existing insertion order, which Voltra uses to split sessions, is kept, so a clock rollback that already separates two sessions still separates them after a merge. The retention setting becomes the larger of the device's and the backup's, so a merge never shortens retention.
 
 ### Replace
 
-All current samples are deleted and the backup's rows are stored exactly as in the file (rows with equal timestamps are all kept). The retention setting becomes the backup's value. A legacy CSV carries no retention, so the device's setting is kept.
+All current samples are deleted and the backup's rows are stored exactly as in the file. The retention setting becomes the backup's value. Replace needs a checksummed backup; a legacy CSV carries no retention and no integrity data, so it is merge-only.
 
 ### After either mode
 
-The normal limits are applied inside the same transaction: samples older than the retention window are pruned (skipped when the newest sample is more than 365 days old, the same clock-jump guard `HistoryStore.record` uses) and the 20,000-sample cap removes the oldest rows. The derived capacity/health cache is invalidated. Background sampling is not paused: a sample taken while an import runs waits for the database lock (5 s busy timeout) and is then recorded normally with a newer timestamp, so there are no duplicates.
+The normal limits are applied inside the same transaction, by the same code that produced the summary: rows newer than two minutes before the import (including anything dated in the future) are skipped, because the recorder discards a reading that is up to two minutes older than the newest stored one and imported rows must never cause that; samples older than the retention window are pruned (skipped when the newest sample is more than 365 days old, the same clock-jump guard `HistoryStore.record` uses); and the 20,000-sample cap removes the oldest rows. The derived capacity/health cache is invalidated. Background sampling is not paused: a sample taken while an import runs waits for the database lock (5 s busy timeout) and is then recorded normally with a newer timestamp, so there are no duplicates.
 
 ## What is not in a backup
 

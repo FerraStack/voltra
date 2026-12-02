@@ -18,8 +18,11 @@ import dev.voltra.BuildConfig
 import dev.voltra.ChargeAlert
 import dev.voltra.CsvExport
 import dev.voltra.HistoryBackup
+import dev.voltra.ImportException
 import dev.voltra.ImportMode
+import dev.voltra.ImportOutcome
 import dev.voltra.ImportPreview
+import dev.voltra.ImportRefusal
 import dev.voltra.LowBatteryAlert
 import dev.voltra.MonitorService
 import dev.voltra.R
@@ -487,7 +490,7 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
                 runCatching {
                     val stream = app.contentResolver.openInputStream(uri)
                         ?: throw BackupException(BackupError.UNREADABLE)
-                    val contents = stream.bufferedReader().use { HistoryBackup.read(it) }
+                    val contents = HistoryBackup.readAndClose(stream.bufferedReader())
                     contents to repository.previewImport(contents)
                 }
             }
@@ -517,19 +520,37 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun confirmImport(mode: ImportMode) {
         val contents = pendingImport ?: return
+        val shown = _uiState.value.importPreview?.let { if (mode == ImportMode.REPLACE) it.replace else it.merge } ?: return
         if (_uiState.value.importBusy) return
         pendingImport = null
         _uiState.update { it.copy(importPreview = null, confirmReplaceDialog = false, importBusy = true) }
         snapshotRevision.incrementAndGet()
         viewModelScope.launch {
             val imported = withContext(Dispatchers.IO) {
-                runCatching { repository.importHistory(contents, mode) }
+                runCatching { repository.importHistory(contents, mode, expected = shown) }
             }
             val result = imported.getOrNull()
             if (result == null) {
                 snapshotRevision.incrementAndGet()
-                _uiState.update { it.copy(importBusy = false) }
-                _snackbarMessages.tryEmit(app.getString(R.string.msg_import_failed))
+                val refusal = (imported.exceptionOrNull() as? ImportException)?.reason
+                if (refusal == ImportRefusal.PLAN_CHANGED) {
+                    // History, retention or time moved while the dialog was open: show the new numbers and ask again.
+                    val fresh = withContext(Dispatchers.IO) { runCatching { repository.previewImport(contents) }.getOrNull() }
+                    pendingImport = if (fresh != null) contents else null
+                    _uiState.update { it.copy(importBusy = false, importPreview = fresh) }
+                } else {
+                    _uiState.update { it.copy(importBusy = false) }
+                }
+                _snackbarMessages.tryEmit(
+                    app.getString(
+                        when (refusal) {
+                            ImportRefusal.PLAN_CHANGED -> R.string.msg_import_changed
+                            ImportRefusal.NOTHING_TO_RESTORE -> R.string.msg_import_nothing
+                            ImportRefusal.REPLACE_NOT_ALLOWED -> R.string.msg_import_replace_not_allowed
+                            null -> R.string.msg_import_failed
+                        },
+                    ),
+                )
                 return@launch
             }
             val snapshot = withContext(Dispatchers.IO) { runCatching { repository.snapshot() }.getOrNull() }
@@ -546,18 +567,20 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
                     importBusy = false,
                 )
             }
-            val message = when (mode) {
-                ImportMode.MERGE -> app.getString(R.string.msg_import_merged, result.imported, result.duplicates)
-                ImportMode.REPLACE -> app.getString(R.string.msg_import_replaced, result.total)
-            }
-            _snackbarMessages.tryEmit(
-                if (result.prunedByLimits > 0) {
-                    message + " " + app.getString(R.string.msg_import_pruned, result.prunedByLimits)
-                } else {
-                    message
-                },
-            )
+            _snackbarMessages.tryEmit(importSummary(mode, result))
             if (snapshot == null) refresh()
+        }
+    }
+
+    private fun importSummary(mode: ImportMode, result: ImportOutcome): String {
+        val message = when (mode) {
+            ImportMode.MERGE -> app.getString(R.string.msg_import_merged, result.stored, result.duplicates)
+            ImportMode.REPLACE -> app.getString(R.string.msg_import_replaced, result.totalAfter)
+        }
+        return if (result.notKept > 0) {
+            message + " " + app.getString(R.string.msg_import_pruned, result.notKept)
+        } else {
+            message
         }
     }
 

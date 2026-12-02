@@ -175,6 +175,32 @@ class HistoryBackupTest {
         assertEquals(2, bad.line)
     }
 
+    @Test
+    fun legacyCsvWithoutAFinalLineEndingWasCutShort() {
+        val row = "1700000000000,80,true,false,3400000,31.5,true,2,-450000,3900"
+        // The 1.0.0 writer ends every row with a line feed, so these are prefixes of a real export.
+        assertRefused(BackupError.TRUNCATED, CsvExport.HEADER + "\n" + row)
+        assertRefused(BackupError.TRUNCATED, CsvExport.HEADER + "\n" + row + "\n" + row.dropLast(1))
+        assertRefused(BackupError.TRUNCATED, CsvExport.HEADER + "\n" + row + "\n" + row.dropLast(4) + "\r")
+        // A cut that happens to land on a row boundary looks complete; that is why a legacy file is merge-only.
+        assertEquals(1, HistoryBackup.read(StringReader(CsvExport.HEADER + "\n" + row + "\n")).samples.size)
+    }
+
+    @Test
+    fun closeFailureAfterAFullReadIsReportedAsUnreadable() {
+        val text = encode()
+        val failingClose = object : StringReader(text) {
+            override fun close() = throw IOException("provider went away")
+        }
+        try {
+            HistoryBackup.readAndClose(failingClose)
+            fail("Expected refusal")
+        } catch (e: BackupException) {
+            assertEquals(BackupError.UNREADABLE, e.error)
+        }
+        assertEquals(samples, HistoryBackup.readAndClose(StringReader(text)).samples)
+    }
+
     // --- validation failures ---------------------------------------------------------------------------------
 
     @Test
@@ -238,6 +264,52 @@ class HistoryBackupTest {
         val lines = header.toMutableList().also { it[2] = "#schema_version=${HistoryStore.SCHEMA_VERSION + 1}" } +
             "1700000000000,80,true,false,,,,,,"
         assertRefused(BackupError.NEWER_SCHEMA, sealed(lines))
+    }
+
+    @Test
+    fun newerSchemaWithChangedColumnsStillGetsTheUpdateMessage() {
+        val lines = header.toMutableList().also {
+            it[2] = "#schema_version=${HistoryStore.SCHEMA_VERSION + 1}"
+            it[5] = "timestamp_ms,level_percent,plugged,charging,battery_health,charge_counter_uAh"
+        } + "1700000000000,80,true,false,good,3400000"
+        assertRefused(BackupError.NEWER_SCHEMA, sealed(lines))
+        // The same layout damage on the current schema is a corrupt file, not a newer one.
+        val current = header.toMutableList().also { it[5] = "timestamp_ms,level_percent" } + "1700000000000,80"
+        assertRefused(BackupError.INVALID_HEADER, sealed(current))
+    }
+
+    @Test
+    fun manyDistinctUnknownHeaderKeysAreRefusedWithoutBeingStored() {
+        // 850,000 short distinct keys (about 7.5 MB) made the old reader run out of memory in a 64 MiB heap.
+        val head = "#voltra-backup\n#format_version=1\n#schema_version=6\n#retention_days=30\n#sample_count=1\n"
+        val endless = object : Reader() {
+            private var key = 0
+            private var current = head
+            private var position = 0
+            override fun read(cbuf: CharArray, off: Int, len: Int): Int {
+                for (i in 0 until len) {
+                    if (position == current.length) {
+                        if (key >= 850_000) return if (i == 0) -1 else i
+                        current = "#k${key++}=v\n"
+                        position = 0
+                    }
+                    cbuf[off + i] = current[position++]
+                }
+                return len
+            }
+
+            override fun close() = Unit
+        }
+        try {
+            HistoryBackup.read(endless)
+            fail("Expected refusal")
+        } catch (e: BackupException) {
+            assertEquals(BackupError.TOO_LARGE, e.error)
+        }
+        // A handful of informational keys is still fine.
+        val lines = encode().trimEnd('\n').split('\n').dropLast(1).toMutableList()
+        repeat(5) { lines.add(4, "#note$it=hello") }
+        assertEquals(samples, HistoryBackup.read(StringReader(sealed(lines))).samples)
     }
 
     @Test
@@ -316,25 +388,19 @@ class HistoryBackupTest {
     @Test
     fun rowsOutOfRangeAreRefusedWithTheirLineNumber() {
         val bad = listOf(
-            "0,80,true,false,,,,,,", // timestamp must be positive
-            "4102444800001,80,true,false,,,,,,", // after year 2100
             "abc,80,true,false,,,,,,",
+            "9223372036854775808,80,true,false,,,,,,",
+            "1700000000000,80,true,false,,,,,,2147483648",
             "1700000000000,101,true,false,,,,,,",
             "1700000000000,-1,true,false,,,,,,",
             "1700000000000,80,yes,false,,,,,,",
             "1700000000000,80,true,1,,,,,,",
-            "1700000000000,80,true,false,-5,,,,,",
             "1700000000000,80,true,false,2147483648,,,,,",
             "1700000000000,80,true,false,,NaN,,,,",
             "1700000000000,80,true,false,,Infinity,,,,",
-            "1700000000000,80,true,false,,151,,,,",
-            "1700000000000,80,true,false,,-51,,,,",
             "1700000000000,80,true,false,,warm,,,,",
             "1700000000000,80,true,false,,,maybe,,,",
-            "1700000000000,80,true,false,,,,256,,",
-            "1700000000000,80,true,false,,,,-1,,",
             "1700000000000,80,true,false,,,,,1.5,",
-            "1700000000000,80,true,false,,,,,,20001",
             "1700000000000,80,true,false,,,,,,-1",
             "1700000000000,80,true,false,,,,,",
             "1700000000000,80,true,false,,,,,,,",
@@ -363,26 +429,63 @@ class HistoryBackupTest {
     // --- merge planning --------------------------------------------------------------------------------------
 
     @Test
-    fun newSamplesSkipsExistingTimestampsAndRepeatsInsideTheFile() {
-        val incoming = listOf(sample(0), sample(5), sample(5, level = 1), sample(10))
-        val existing = listOf(sample(5).time)
-        val added = HistoryBackup.newSamples(incoming, existing)
-        assertEquals(listOf(sample(0), sample(10)), added)
-        assertEquals(emptyList<Observation>(), HistoryBackup.newSamples(incoming, incoming.map { it.time }))
+    fun newSamplesMatchWholeRowsOneForOne() {
+        val twin = sample(5, level = 1) // same millisecond as sample(5), different reading
+        val incoming = listOf(sample(0), sample(5), twin, sample(10))
+        assertEquals(listOf(sample(0), twin, sample(10)), HistoryBackup.newSamples(incoming, listOf(sample(5))))
+        assertEquals(emptyList<Observation>(), HistoryBackup.newSamples(incoming, incoming))
+        // Identical rows are matched one for one: two in the file against one stored leaves one to add.
+        assertEquals(listOf(sample(0)), HistoryBackup.newSamples(listOf(sample(0), sample(0)), listOf(sample(0))))
+        assertEquals(2, HistoryBackup.newSamples(listOf(sample(0), sample(0)), emptyList()).size)
     }
 
     @Test
     fun previewReportsRangeCountsAndDuplicates() {
         val c = contents()
-        val preview = HistoryBackup.preview(c, listOf(sample(5).time, base - 1_000L, base - 2_000L))
+        val now = base + 3_600_000L
+        val existing = listOf(samples[1], sample(-20), sample(-30))
+        val preview = HistoryBackup.preview(c, existing, currentRetentionDays = 30, now = now)
         assertEquals(3, preview.sampleCount)
         assertEquals(base, preview.firstMs)
         assertEquals(base + 10 * 60_000L, preview.lastMs)
-        assertEquals(2, preview.newCount)
-        assertEquals(1, preview.duplicateCount)
+        assertEquals(2, preview.merge.stored)
+        assertEquals(1, preview.merge.duplicates)
         assertEquals(3, preview.existingCount)
         assertEquals(90, preview.backupRetentionDays)
         assertEquals(1, preview.formatVersion)
+        assertEquals(90, preview.replace?.retentionDays)
+        assertEquals(3, preview.replace?.stored)
+        // A legacy CSV carries no retention and cannot be used to replace history.
+        val legacy = HistoryBackup.preview(c.copy(formatVersion = 0, retentionDays = null), existing, 30, now)
+        assertNull(legacy.replace)
+    }
+
+    // --- writer/reader contract ------------------------------------------------------------------------------
+
+    @Test
+    fun everyValueTheRecorderCanStoreReadsBack() {
+        val extremes = listOf(
+            sample(0, voltage = 20_001),
+            sample(1, voltage = Int.MAX_VALUE, current = Int.MIN_VALUE, counter = Int.MAX_VALUE, plugType = 4096),
+            sample(2, temperature = 214_748_364.7f, plugType = Int.MAX_VALUE),
+            sample(3, temperature = -214_748_364.8f, counter = 1),
+            sample(4, temperature = -0.0f, voltage = 1),
+        ) + Observation(1, 0, plugged = false, charging = false, counter = null, temperature = null) +
+            Observation(Long.MAX_VALUE, 100, plugged = true, charging = true, counter = null, temperature = 0.1f)
+        val read = HistoryBackup.read(StringReader(encode(contents(extremes))))
+        assertEquals(extremes, read.samples)
+    }
+
+    @Test
+    fun exportRefusesSamplesThatCouldNotBeReadBackInsteadOfWritingAnUnrestorableFile() {
+        for (bad in listOf(sample(0, level = 101), sample(0, temperature = Float.NaN), sample(0, voltage = -5))) {
+            try {
+                encode(contents(listOf(bad)))
+                fail("Expected the export to be refused")
+            } catch (expected: IllegalArgumentException) {
+                // fails visibly before any file content is trusted
+            }
+        }
     }
 
     // --- sessions CSV ----------------------------------------------------------------------------------------

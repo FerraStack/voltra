@@ -161,20 +161,25 @@ class BatteryRepository internal constructor(
         )
 
     @Synchronized
-    fun previewImport(contents: BackupContents): ImportPreview =
-        HistoryBackup.preview(contents, history.sampleTimes())
+    fun previewImport(contents: BackupContents, now: Long = System.currentTimeMillis()): ImportPreview =
+        HistoryBackup.preview(contents, history.observations(), history.retentionDays(), now)
 
     /**
-     * Applies an already-validated backup. Serialized with [sample] and [snapshot] so a reading cannot land in the
-     * middle of the import; the capacity estimate is recomputed from the new history on next use.
+     * Applies an already-validated backup. Serialized with [sample] and [snapshot]; the store re-plans inside its
+     * transaction and refuses when the result differs from [expected], the outcome the user was shown. The capacity
+     * estimate is recomputed from the new history on next use.
      */
     @Synchronized
     fun importHistory(
         contents: BackupContents,
         mode: ImportMode,
+        expected: ImportOutcome? = null,
         now: Long = System.currentTimeMillis(),
-    ): ImportResult {
-        val result = history.importSamples(contents.samples, mode, contents.retentionDays, now)
+    ): ImportOutcome {
+        if (mode == ImportMode.REPLACE && contents.formatVersion < 1) {
+            throw ImportException(ImportRefusal.REPLACE_NOT_ALLOWED)
+        }
+        val result = history.importSamples(contents.samples, mode, contents.retentionDays, now, expected)
         invalidateCapacityCache()
         return result
     }

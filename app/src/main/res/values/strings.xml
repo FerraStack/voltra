@@ -280,22 +280,31 @@
     <string name="widget_preview_detail">Discharging · 14:30 · Temp 31.4 °C · Health 94%</string>
 
     <!-- Backup & import -->
-    <string name="settings_backup_desc">Backups are plain text and not encrypted. Import a Voltra backup to move your history to this phone.</string>
+    <string name="settings_backup_desc">Backups are plain text and not encrypted. Import a Voltra backup to move your history to this phone. Voltra works offline: choose a location on this device, because a cloud storage app you pick would handle the file itself.</string>
     <string name="action_export_backup">Export backup</string>
     <string name="action_import_backup">Import backup</string>
     <string name="action_export_sessions_csv">Export sessions CSV</string>
     <string name="dialog_import_title">Import history backup?</string>
-    <string name="dialog_import_body">%1$d samples from %2$s to %3$s.\n\n%4$d are new on this device and %5$d already exist.\n\nMerge adds the new samples to your history. Replace first deletes the %6$d samples currently on this device.</string>
+    <string name="dialog_import_range">%1$d samples from %2$s to %3$s.</string>
+    <string name="dialog_import_merge_line">Merge adds %1$d new samples to your history; %2$d are already on this device.</string>
+    <string name="dialog_import_replace_line">Replace deletes the %1$d samples on this device and keeps %2$d from the backup.</string>
+    <string name="dialog_import_not_kept">Not kept: %1$d too recent or dated in the future, %2$d older than the %3$d-day retention window, %4$d over the history size limit.</string>
+    <string name="dialog_import_legacy">This is a plain sample CSV. It cannot be checked for completeness, so it can only be merged.</string>
+    <string name="dialog_import_nothing">Nothing in this file can be added: its samples are already here, too recent, or outside the retention window.</string>
     <string name="action_merge">Merge</string>
     <string name="action_replace_ellipsis">Replace…</string>
     <string name="dialog_replace_title">Replace all history?</string>
-    <string name="dialog_replace_body">The %1$d samples on this device will be permanently deleted and replaced with the %2$d samples from the backup. This cannot be undone.</string>
+    <string name="dialog_replace_body">The %1$d samples on this device will be permanently deleted and replaced with %2$d samples from the backup. The retention window becomes %3$d days. This cannot be undone.</string>
+    <string name="dialog_replace_not_kept">%1$d samples from the file will not be kept (too recent, outside the retention window, or over the history size limit).</string>
     <string name="action_replace">Replace</string>
     <string name="msg_backup_saved">Backup saved</string>
     <string name="msg_sessions_exported">Sessions exported to CSV</string>
     <string name="msg_import_merged">Added %1$d samples; %2$d were already on this device.</string>
     <string name="msg_import_replaced">History replaced with %1$d samples.</string>
-    <string name="msg_import_pruned">%1$d samples were outside the retention limits and were not kept.</string>
+    <string name="msg_import_pruned">%1$d samples were too recent, outside the retention window, or over the size limit and were not kept.</string>
+    <string name="msg_import_changed">Your history changed while you were deciding. Check the updated summary and try again.</string>
+    <string name="msg_import_nothing">Nothing was imported because none of the samples can be kept. Your history was not changed.</string>
+    <string name="msg_import_replace_not_allowed">Plain CSV files can only be merged. Your history was not changed.</string>
     <string name="msg_import_failed">Import failed. Your existing history was not changed.</string>
     <string name="msg_import_refused">%1$s Your history was not changed.</string>
     <string name="err_import_not_backup">This file is not a Voltra backup.</string>

@@ -47,19 +47,21 @@ data class BackupContents(
     val samples: List<Observation>,
 )
 
-/** What the user is shown before choosing merge or replace. */
+/**
+ * What the user is shown before choosing merge or replace. [merge] and [replace] are the exact outcomes the import
+ * would produce right now, computed by [ImportPlanner] (the same code the database commit runs). [replace] is null for
+ * a legacy sample CSV, which can only be merged.
+ */
 data class ImportPreview(
     val formatVersion: Int,
     val sampleCount: Int,
     val firstMs: Long,
     val lastMs: Long,
     val backupRetentionDays: Int?,
-    /** Samples whose timestamp is not on this device yet. */
-    val newCount: Int,
-    /** Samples whose timestamp already exists on this device (or earlier in the file). */
-    val duplicateCount: Int,
     /** Samples currently stored on this device. */
     val existingCount: Int,
+    val merge: ImportOutcome,
+    val replace: ImportOutcome?,
 )
 
 /** The text backup format documented in `docs/BACKUP_FORMAT.md`. */
@@ -71,10 +73,12 @@ object HistoryBackup {
     const val MAX_ROWS = HistoryStore.MAX_SAMPLES
     const val MAX_CHARS = 8L * 1024 * 1024
     const val MAX_LINE_CHARS = 512
-    const val MAX_TIMESTAMP_MS = 4_102_444_800_000L
+    const val MAX_HEADER_LINES = 32
     private const val COLUMN_COUNT = 10
     private const val SHA256_HEX_CHARS = 64
     private const val HEX = "0123456789abcdef"
+    private val KNOWN_KEYS =
+        setOf("format_version", "schema_version", "app_version", "created_ms", "retention_days", "sample_count")
 
     fun fileName(nowMs: Long = System.currentTimeMillis()): String =
         "voltra-backup-${SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMs))}.voltra"
@@ -96,8 +100,33 @@ object HistoryBackup {
         line("#retention_days=$retention")
         line("#sample_count=${contents.samples.size}")
         line(CsvExport.HEADER)
-        contents.samples.forEach { line(CsvExport.formatRow(it)) }
+        contents.samples.forEach { line(checkedRow(it)) }
         writer.append(END_PREFIX).append(hex(digest.digest())).append('\n')
+    }
+
+    /**
+     * The row text for [sample], proven to read back as exactly the same sample. Anything the reader would refuse or
+     * change makes the export fail instead of producing a backup that cannot be restored.
+     */
+    private fun checkedRow(sample: Observation): String {
+        val text = CsvExport.formatRow(sample)
+        val parsed = try {
+            parseRow(text, 0)
+        } catch (e: BackupException) {
+            throw IllegalArgumentException("A stored sample cannot be represented in a backup: ${e.message}", e)
+        }
+        require(parsed == sample) { "A stored sample would not read back unchanged" }
+        return text
+    }
+
+    /** Like [read], and also closes [reader]; a failure while closing counts as an unreadable file. */
+    fun readAndClose(reader: Reader): BackupContents {
+        val contents = try {
+            reader.use { read(it) }
+        } catch (e: IOException) {
+            throw BackupException(BackupError.UNREADABLE, 0, "Could not read the file", e)
+        }
+        return contents
     }
 
     /**
@@ -114,23 +143,48 @@ object HistoryBackup {
         return contents
     }
 
-    /** Samples in [samples] whose timestamp is not in [existingTimes] and not seen earlier in [samples]. */
-    fun newSamples(samples: List<Observation>, existingTimes: Collection<Long>): List<Observation> {
-        val seen = HashSet<Long>(existingTimes)
-        return samples.filter { seen.add(it.time) }
+    /**
+     * The samples of [samples] that are not on this device yet. The identity of a sample is its complete row (all ten
+     * columns), so distinct readings that share a millisecond are both kept, while a sample that is already stored, or
+     * repeated identically, is matched one for one. Importing a backup again therefore adds nothing.
+     */
+    fun newSamples(samples: List<Observation>, existing: Collection<Observation>): List<Observation> {
+        val available = HashMap<Observation, Int>()
+        existing.forEach { available.merge(it, 1, Int::plus) }
+        return samples.filter { sample ->
+            val left = available[sample] ?: 0
+            if (left > 0) {
+                available[sample] = left - 1
+                false
+            } else {
+                true
+            }
+        }
     }
 
-    fun preview(contents: BackupContents, existingTimes: List<Long>): ImportPreview {
-        val added = newSamples(contents.samples, existingTimes).size
+    fun preview(
+        contents: BackupContents,
+        existing: List<Observation>,
+        currentRetentionDays: Int,
+        now: Long = System.currentTimeMillis(),
+    ): ImportPreview {
+        fun outcome(mode: ImportMode) = ImportPlanner.plan(
+            incoming = contents.samples,
+            existing = existing,
+            mode = mode,
+            currentRetentionDays = currentRetentionDays,
+            backupRetentionDays = contents.retentionDays,
+            now = now,
+        ).outcome
         return ImportPreview(
             formatVersion = contents.formatVersion,
             sampleCount = contents.samples.size,
             firstMs = contents.samples.minOf { it.time },
             lastMs = contents.samples.maxOf { it.time },
             backupRetentionDays = contents.retentionDays,
-            newCount = added,
-            duplicateCount = contents.samples.size - added,
-            existingCount = existingTimes.size,
+            existingCount = existing.size,
+            merge = outcome(ImportMode.MERGE),
+            replace = if (contents.retentionDays != null) outcome(ImportMode.REPLACE) else null,
         )
     }
 
@@ -147,29 +201,36 @@ object HistoryBackup {
         }
         hashed(first)
 
-        val headers = LinkedHashMap<String, String>()
+        // Only the recognized keys are kept, so a file full of unknown keys cannot grow memory, and the number of
+        // header lines is capped.
+        val headers = HashMap<String, String>()
+        var headerLines = 0
+        var columnLine: String
         while (true) {
             val text = lines.next() ?: throw BackupException(BackupError.TRUNCATED, lines.number, "Header is incomplete")
             if (!text.startsWith("#")) {
-                if (text != CsvExport.HEADER) {
-                    throw BackupException(BackupError.INVALID_HEADER, lines.number, "Unexpected column header")
-                }
-                hashed(text)
+                columnLine = text
                 break
             }
             if (text.startsWith("#end")) {
                 throw BackupException(BackupError.INVALID_HEADER, lines.number, "Trailer before samples")
             }
+            if (++headerLines > MAX_HEADER_LINES) {
+                throw BackupException(BackupError.TOO_LARGE, lines.number, "Too many header lines")
+            }
             hashed(text)
             val separator = text.indexOf('=')
             if (separator < 2) throw BackupException(BackupError.INVALID_HEADER, lines.number, "Malformed header line")
             val key = text.substring(1, separator)
+            if (key !in KNOWN_KEYS) continue
             if (headers.put(key, text.substring(separator + 1)) != null) {
                 throw BackupException(BackupError.INVALID_HEADER, lines.number, "Duplicate header $key")
             }
             if (key == "format_version") checkFormatVersion(headers.getValue(key), lines.number)
         }
 
+        // Version metadata is judged before any schema-specific layout, so a file from a newer Voltra whose columns
+        // changed still gets the "update Voltra" message instead of a generic corrupt-file error.
         if ("format_version" !in headers) {
             throw BackupException(BackupError.INVALID_HEADER, 0, "Missing format_version")
         }
@@ -186,6 +247,10 @@ object HistoryBackup {
         val declared = headers["sample_count"]?.toIntOrNull()?.takeIf { it >= 0 }
             ?: throw BackupException(BackupError.INVALID_HEADER, 0, "Missing or invalid sample_count")
         if (declared > MAX_ROWS) throw BackupException(BackupError.TOO_LARGE, 0, "Too many samples: $declared")
+        if (columnLine != CsvExport.HEADER) {
+            throw BackupException(BackupError.INVALID_HEADER, lines.number, "Unexpected column header")
+        }
+        hashed(columnLine)
 
         val rows = ArrayList<Observation>(declared)
         var trailer: String? = null
@@ -236,12 +301,17 @@ object HistoryBackup {
         if (version < 1) throw BackupException(BackupError.INVALID_HEADER, line, "Invalid format_version")
     }
 
-    /** The sample CSV written by Voltra 1.0.0: column header, then rows; no metadata and no trailer. */
+    /**
+     * The sample CSV written by Voltra 1.0.0: column header, then rows; no metadata and no trailer. Its writer ends
+     * every row with a newline, so a last row without one was cut short. A cut exactly at a row boundary cannot be
+     * detected, which is why a legacy file can only be merged, never used to replace history.
+     */
     private fun readLegacyCsv(lines: LineReader): BackupContents {
         val rows = ArrayList<Observation>()
         while (true) {
             val text = lines.next() ?: break
             if (text.isBlank()) continue
+            if (!lines.terminated) throw BackupException(BackupError.TRUNCATED, lines.number, "The last row has no line ending")
             if (rows.size >= MAX_ROWS) throw BackupException(BackupError.TOO_LARGE, lines.number, "Too many samples")
             rows.add(parseRow(text, lines.number))
         }
@@ -269,20 +339,22 @@ object HistoryBackup {
             else -> null
         }
 
-        val time = fields[0].toLongOrNull()?.takeIf { it in 1..MAX_TIMESTAMP_MS } ?: bad("timestamp_ms")
+        // These ranges accept every value HistoryStore.record can persist from a Reading, so a backup written by
+        // this app always reads back (see HistoryImportTest.everyValueTheRecorderCanStoreSurvivesExportAndImport).
+        val time = fields[0].toLongOrNull() ?: bad("timestamp_ms")
         val level = fields[1].toIntOrNull()?.takeIf { it in 0..100 } ?: bad("level_percent")
         val plugged = flag(fields[2]) ?: bad("plugged")
         val charging = flag(fields[3]) ?: bad("charging")
-        val counter = if (fields[4].isEmpty()) null else fields[4].toIntOrNull()?.takeIf { it >= 0 } ?: bad("charge_counter_uAh")
+        val counter = if (fields[4].isEmpty()) null else fields[4].toIntOrNull() ?: bad("charge_counter_uAh")
         val temperature = if (fields[5].isEmpty()) {
             null
         } else {
-            fields[5].toFloatOrNull()?.takeIf { it.isFinite() && it in -50f..150f } ?: bad("temperature_c")
+            fields[5].toFloatOrNull()?.takeIf { it.isFinite() } ?: bad("temperature_c")
         }
         val screenOn = if (fields[6].isEmpty()) null else flag(fields[6]) ?: bad("device_interactive")
-        val plugType = if (fields[7].isEmpty()) null else fields[7].toIntOrNull()?.takeIf { it in 0..255 } ?: bad("plug_type")
+        val plugType = if (fields[7].isEmpty()) null else fields[7].toIntOrNull() ?: bad("plug_type")
         val current = if (fields[8].isEmpty()) null else fields[8].toIntOrNull() ?: bad("current_ua")
-        val voltage = if (fields[9].isEmpty()) null else fields[9].toIntOrNull()?.takeIf { it in 0..20_000 } ?: bad("voltage_mv")
+        val voltage = if (fields[9].isEmpty()) null else fields[9].toIntOrNull()?.takeIf { it >= 0 } ?: bad("voltage_mv")
         return Observation(
             time = time,
             level = level,
@@ -316,6 +388,10 @@ object HistoryBackup {
         var number = 0
             private set
 
+        /** Whether the line most recently returned ended with a line feed (false for a final unterminated line). */
+        var terminated = true
+            private set
+
         fun next(): String? {
             val text = StringBuilder()
             while (true) {
@@ -323,11 +399,13 @@ object HistoryBackup {
                 if (c == -1) {
                     if (text.isEmpty()) return null
                     number++
+                    terminated = false
                     return finish(text)
                 }
                 if (++consumed > MAX_CHARS) throw BackupException(BackupError.TOO_LARGE, number + 1, "File is too large")
                 if (c == '\n'.code) {
                     number++
+                    terminated = true
                     return finish(text)
                 }
                 if (text.length >= MAX_LINE_CHARS) throw BackupException(BackupError.TOO_LARGE, number + 1, "Line is too long")

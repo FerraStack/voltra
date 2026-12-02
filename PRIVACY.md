@@ -14,7 +14,7 @@ Voltra is designed to be completely private and offline.
 ## User Control
 
 - **Export:** You can export your local sample history as a CSV file to a location you choose via Android's Storage Access Framework.
-- **Backup & import:** You can export a history backup file and import it on another device, again only through files you pick with Android's Storage Access Framework. Backups are plain text and are not encrypted, so keep them somewhere you trust. Voltra never uploads them, and importing never contacts any server.
+- **Backup & import:** You can export a history backup file and import it on another device, again only through files you pick with Android's Storage Access Framework. Backups are plain text and are not encrypted, so keep them somewhere you trust. Voltra asks the system file picker to offer on-device locations only, never uploads backups, and importing never contacts any server. Voltra has no network permission; if you nevertheless pick a location that belongs to a cloud storage app, that app (not Voltra) handles the file and may use the network, so choose a location on the phone for a fully offline transfer.
 - **Retention & deletion:** You can configure history retention (7, 30, or 90 days) or permanently delete all recorded history and saved design capacity at any time in **Settings → History & Data → Clear all data**, or by uninstalling the app.
 
 ## Permissions

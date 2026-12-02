@@ -197,20 +197,6 @@ object Sessions {
     }
 }
 
-enum class ImportMode { MERGE, REPLACE }
-
-data class ImportResult(
-    /** Samples added (merge) or stored from the backup (replace) before limits were applied. */
-    val imported: Int,
-    /** Backup samples skipped because their timestamp already existed (merge only). */
-    val duplicates: Int,
-    /** Samples removed again by the retention window or the sample cap. */
-    val prunedByLimits: Int,
-    /** Samples stored after the import. */
-    val total: Int,
-    val retentionDays: Int,
-)
-
 class HistoryStore(
     context: Context,
     name: String = DEFAULT_DB_NAME,
@@ -412,81 +398,52 @@ class HistoryStore(
         return result
     }
 
-    /** Timestamps of the stored samples, used as the merge key when importing a backup. */
-    fun sampleTimes(): List<Long> {
-        val result = mutableListOf<Long>()
-        readableDatabase.rawQuery("SELECT time FROM samples ORDER BY id", null).use { c ->
-            while (c.moveToNext()) result.add(c.getLong(0))
-        }
-        return result
-    }
-
-    private fun sampleCount(db: SQLiteDatabase): Int =
-        db.rawQuery("SELECT COUNT(*) FROM samples", null).use { c ->
-            c.moveToFirst()
-            c.getInt(0)
-        }
-
     /**
-     * Imports already-validated [samples] in one transaction; any exception rolls everything back and leaves the
-     * previous history and retention setting untouched.
-     *
-     * [ImportMode.MERGE] skips samples whose timestamp is already stored and keeps the result in timestamp order.
-     * [ImportMode.REPLACE] deletes every stored sample first. Retention and the sample cap are applied before commit.
+     * Imports already-validated [samples] in one transaction. The plan ([ImportPlanner]) is computed inside the
+     * transaction from the rows and retention actually stored at that moment, so a collector write, a retention change
+     * or the passage of time since the summary was shown cannot slip past it:
+     *  - if [expected] (the outcome the user agreed to) no longer matches, [ImportRefusal.PLAN_CHANGED] is thrown;
+     *  - a replace that would store nothing is refused ([ImportRefusal.NOTHING_TO_RESTORE]) instead of erasing history;
+     *  - a replace needs [backupRetentionDays], which only a checksummed backup carries ([ImportRefusal.REPLACE_NOT_ALLOWED]).
+     * Any exception rolls everything back: previous rows and retention setting stay as they were.
      */
     fun importSamples(
         samples: List<Observation>,
         mode: ImportMode,
         backupRetentionDays: Int?,
         now: Long = System.currentTimeMillis(),
-    ): ImportResult {
+        expected: ImportOutcome? = null,
+    ): ImportOutcome {
         require(samples.size <= MAX_SAMPLES) { "Too many samples: ${samples.size}" }
         require(backupRetentionDays == null || backupRetentionDays in RETENTION_OPTIONS)
+        if (mode == ImportMode.REPLACE && backupRetentionDays == null) {
+            throw ImportException(ImportRefusal.REPLACE_NOT_ALLOWED)
+        }
         val db = writableDatabase
         db.beginTransaction()
         try {
             val currentRetention = retentionDays(db)
-            val retention = when (mode) {
-                ImportMode.REPLACE -> backupRetentionDays ?: currentRetention
-                ImportMode.MERGE -> maxOf(currentRetention, backupRetentionDays ?: currentRetention)
+            val existing = readObservations(db)
+            val plan = ImportPlanner.plan(samples, existing, mode, currentRetention, backupRetentionDays, now)
+            val outcome = plan.outcome
+            if (expected != null && !outcome.agreesWith(expected)) throw ImportException(ImportRefusal.PLAN_CHANGED)
+            if (outcome.stored == 0) {
+                if (mode == ImportMode.REPLACE) throw ImportException(ImportRefusal.NOTHING_TO_RESTORE)
+                // Nothing new to add: leave the history and the retention setting exactly as they are.
+                db.setTransactionSuccessful()
+                return outcome.copy(retentionDays = currentRetention, existingLost = 0, totalAfter = existing.size)
             }
-            val toStore: List<Observation>
-            val imported: Int
-            when (mode) {
-                ImportMode.REPLACE -> {
-                    toStore = samples
-                    imported = samples.size
-                }
-                ImportMode.MERGE -> {
-                    val existing = readObservations(db)
-                    val added = HistoryBackup.newSamples(samples, existing.map { it.time })
-                    toStore = if (added.isEmpty()) existing else (existing + added).sortedBy { it.time }
-                    imported = added.size
-                }
-            }
-            val duplicates = if (mode == ImportMode.MERGE) samples.size - imported else 0
-            if (mode == ImportMode.REPLACE || imported > 0) {
-                db.delete("samples", null, null)
-                insertSamples(db, toStore)
-            }
-            if (retention != currentRetention) {
+            if (outcome.retentionDays != currentRetention) {
                 val values = ContentValues().apply {
                     put("key", "retention_days")
-                    put("value", retention)
+                    put("value", outcome.retentionDays)
                 }
                 check(db.insertWithOnConflict("history_settings", null, values, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
             }
-            val before = sampleCount(db)
-            pruneToLimits(db, now, retention)
-            val total = sampleCount(db)
+            db.delete("samples", null, null)
+            insertSamples(db, plan.samples)
             db.setTransactionSuccessful()
-            return ImportResult(
-                imported = imported,
-                duplicates = duplicates,
-                prunedByLimits = before - total,
-                total = total,
-                retentionDays = retention,
-            )
+            return outcome
         } finally {
             db.endTransaction()
         }
@@ -512,19 +469,6 @@ class HistoryStore(
                 statement.executeInsert()
             }
         }
-    }
-
-    /** The same pruning [record] performs: retention window (with the clock-jump guard), then the sample cap. */
-    private fun pruneToLimits(db: SQLiteDatabase, now: Long, retention: Int) {
-        val newest = db.rawQuery("SELECT MAX(time) FROM samples", null).use { c ->
-            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null
-        }
-        if (newest != null && now - newest <= MAX_FORWARD_JUMP_MS) {
-            db.delete("samples", "time < ?", arrayOf((now - retention * DAY_MS).toString()))
-        }
-        db.execSQL(
-            "DELETE FROM samples WHERE id <= (SELECT id FROM samples ORDER BY id DESC LIMIT 1 OFFSET $MAX_SAMPLES)",
-        )
     }
 
     fun clear() {

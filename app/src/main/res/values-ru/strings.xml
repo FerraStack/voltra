@@ -271,22 +271,31 @@
     <string name="widget_preview_detail">Разряд · 14:30 · Температура 31,4 °C · Здоровье 94%</string>
 
     <!-- Backup & import -->
-    <string name="settings_backup_desc">Резервные копии хранятся открытым текстом, без шифрования. Импортируйте копию Voltra, чтобы перенести историю на этот телефон.</string>
+    <string name="settings_backup_desc">Резервные копии хранятся открытым текстом, без шифрования. Импортируйте копию Voltra, чтобы перенести историю на этот телефон. Voltra работает офлайн: выбирайте место на этом устройстве — приложение облачного хранилища само обработает файл.</string>
     <string name="action_export_backup">Экспортировать копию</string>
     <string name="action_import_backup">Импортировать копию</string>
     <string name="action_export_sessions_csv">Экспортировать сессии CSV</string>
     <string name="dialog_import_title">Импортировать резервную копию?</string>
-    <string name="dialog_import_body">Измерений: %1$d, с %2$s по %3$s.\n\nНовых на этом устройстве: %4$d, уже есть: %5$d.\n\n«Объединить» добавит новые измерения к истории. «Заменить» сначала удалит %6$d измерений, которые сейчас на этом устройстве.</string>
+    <string name="dialog_import_range">Измерений: %1$d, с %2$s по %3$s.</string>
+    <string name="dialog_import_merge_line">«Объединить» добавит к истории новых измерений: %1$d; уже есть на устройстве: %2$d.</string>
+    <string name="dialog_import_replace_line">«Заменить» удалит измерения на этом устройстве (%1$d) и сохранит %2$d измерений из копии.</string>
+    <string name="dialog_import_not_kept">Не будет сохранено: %1$d — слишком свежие или с датой в будущем, %2$d — старше срока хранения (%3$d дн.), %4$d — сверх лимита размера истории.</string>
+    <string name="dialog_import_legacy">Это обычный CSV с измерениями. Его полноту проверить нельзя, поэтому его можно только объединить с историей.</string>
+    <string name="dialog_import_nothing">Из этого файла нечего добавить: измерения уже есть, слишком свежие или старше срока хранения.</string>
     <string name="action_merge">Объединить</string>
     <string name="action_replace_ellipsis">Заменить…</string>
     <string name="dialog_replace_title">Заменить всю историю?</string>
-    <string name="dialog_replace_body">Измерения на этом устройстве (%1$d) будут удалены без возможности восстановления и заменены измерениями из копии (%2$d).</string>
+    <string name="dialog_replace_body">Измерения на этом устройстве (%1$d) будут удалены без возможности восстановления и заменены измерениями из копии (%2$d). Срок хранения станет %3$d дн.</string>
+    <string name="dialog_replace_not_kept">Из файла не будет сохранено измерений: %1$d (слишком свежие, старше срока хранения или сверх лимита размера истории).</string>
     <string name="action_replace">Заменить</string>
     <string name="msg_backup_saved">Резервная копия сохранена</string>
     <string name="msg_sessions_exported">Сессии сохранены в CSV</string>
     <string name="msg_import_merged">Добавлено измерений: %1$d; уже были на устройстве: %2$d.</string>
     <string name="msg_import_replaced">История заменена, измерений: %1$d.</string>
-    <string name="msg_import_pruned">Не сохранено из-за срока хранения или лимита: %1$d.</string>
+    <string name="msg_import_pruned">Не сохранено (слишком свежие, старше срока хранения или сверх лимита): %1$d.</string>
+    <string name="msg_import_changed">История изменилась, пока вы выбирали. Проверьте обновлённую сводку и повторите.</string>
+    <string name="msg_import_nothing">Ничего не импортировано: ни одно измерение сохранить нельзя. История не изменена.</string>
+    <string name="msg_import_replace_not_allowed">Обычные CSV-файлы можно только объединять. История не изменена.</string>
     <string name="msg_import_failed">Не удалось импортировать. Ваша история не изменена.</string>
     <string name="msg_import_refused">%1$s История не изменена.</string>
     <string name="err_import_not_backup">Этот файл не является резервной копией Voltra.</string>

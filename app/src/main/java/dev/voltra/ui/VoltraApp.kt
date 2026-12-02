@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
@@ -65,6 +67,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.voltra.CsvExport
 import dev.voltra.HistoryBackup
 import dev.voltra.ImportMode
+import dev.voltra.LocalCreateDocument
+import dev.voltra.LocalOpenDocument
 import dev.voltra.R
 import dev.voltra.ui.screens.HealthScreen
 import dev.voltra.ui.screens.HistoryScreen
@@ -107,19 +111,19 @@ fun VoltraApp(
     val lowAlertPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         viewModel.onLowAlertPermissionResult(granted)
     }
-    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+    val exportLauncher = rememberLauncherForActivityResult(LocalCreateDocument("text/csv")) { uri ->
         if (uri != null) viewModel.exportCsv(uri)
     }
 
     val backupExportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/octet-stream"),
+        LocalCreateDocument("application/octet-stream"),
     ) { uri ->
         if (uri != null) viewModel.exportBackup(uri)
     }
-    val sessionsExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+    val sessionsExportLauncher = rememberLauncherForActivityResult(LocalCreateDocument("text/csv")) { uri ->
         if (uri != null) viewModel.exportSessionsCsv(uri)
     }
-    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val importLauncher = rememberLauncherForActivityResult(LocalOpenDocument()) { uri ->
         if (uri != null) viewModel.onImportFilePicked(uri)
     }
 
@@ -224,15 +228,31 @@ fun VoltraApp(
     }
 
     state.importPreview?.let { preview ->
-        if (state.confirmReplaceDialog) {
+        val replace = preview.replace
+        if (state.confirmReplaceDialog && replace != null) {
             AlertDialog(
                 onDismissRequest = viewModel::dismissReplaceConfirmation,
                 title = { Text(stringResource(R.string.dialog_replace_title)) },
                 text = {
-                    Text(stringResource(R.string.dialog_replace_body, preview.existingCount, preview.sampleCount))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            stringResource(
+                                R.string.dialog_replace_body,
+                                preview.existingCount,
+                                replace.stored,
+                                replace.retentionDays,
+                            ),
+                        )
+                        if (replace.notKept > 0) {
+                            Text(stringResource(R.string.dialog_replace_not_kept, replace.notKept))
+                        }
+                    }
                 },
                 confirmButton = {
-                    TextButton(onClick = { viewModel.confirmImport(ImportMode.REPLACE) }) {
+                    TextButton(
+                        enabled = replace.stored > 0,
+                        onClick = { viewModel.confirmImport(ImportMode.REPLACE) },
+                    ) {
                         Text(stringResource(R.string.action_replace), color = MaterialTheme.colorScheme.error)
                     }
                 },
@@ -243,24 +263,58 @@ fun VoltraApp(
                 },
             )
         } else {
+            val merge = preview.merge
             AlertDialog(
                 onDismissRequest = viewModel::dismissImport,
                 title = { Text(stringResource(R.string.dialog_import_title)) },
                 text = {
-                    Text(
-                        stringResource(
-                            R.string.dialog_import_body,
-                            preview.sampleCount,
-                            Formatters.date(preview.firstMs),
-                            Formatters.date(preview.lastMs),
-                            preview.newCount,
-                            preview.duplicateCount,
-                            preview.existingCount,
-                        ),
-                    )
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            stringResource(
+                                R.string.dialog_import_range,
+                                preview.sampleCount,
+                                Formatters.date(preview.firstMs),
+                                Formatters.date(preview.lastMs),
+                            ),
+                        )
+                        if (merge.stored > 0) {
+                            Text(stringResource(R.string.dialog_import_merge_line, merge.stored, merge.duplicates))
+                        } else {
+                            Text(stringResource(R.string.dialog_import_nothing))
+                        }
+                        if (replace != null) {
+                            Text(
+                                stringResource(
+                                    R.string.dialog_import_replace_line,
+                                    preview.existingCount,
+                                    replace.stored,
+                                ),
+                            )
+                        } else {
+                            Text(stringResource(R.string.dialog_import_legacy))
+                        }
+                        val shown = replace ?: merge
+                        if (shown.notKept > 0) {
+                            Text(
+                                stringResource(
+                                    R.string.dialog_import_not_kept,
+                                    shown.tooRecent,
+                                    shown.outsideRetention,
+                                    shown.retentionDays,
+                                    shown.overCap,
+                                ),
+                            )
+                        }
+                    }
                 },
                 confirmButton = {
-                    TextButton(onClick = { viewModel.confirmImport(ImportMode.MERGE) }) {
+                    TextButton(
+                        enabled = merge.stored > 0,
+                        onClick = { viewModel.confirmImport(ImportMode.MERGE) },
+                    ) {
                         Text(stringResource(R.string.action_merge))
                     }
                 },
@@ -269,8 +323,10 @@ fun VoltraApp(
                         TextButton(onClick = viewModel::dismissImport) {
                             Text(stringResource(R.string.action_cancel))
                         }
-                        TextButton(onClick = viewModel::requestReplaceImport) {
-                            Text(stringResource(R.string.action_replace_ellipsis), color = MaterialTheme.colorScheme.error)
+                        if (replace != null && replace.stored > 0) {
+                            TextButton(onClick = viewModel::requestReplaceImport) {
+                                Text(stringResource(R.string.action_replace_ellipsis), color = MaterialTheme.colorScheme.error)
+                            }
                         }
                     }
                 },
