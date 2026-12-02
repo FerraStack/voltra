@@ -1,11 +1,14 @@
 package dev.voltra.ui.screens
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -13,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -32,6 +36,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -72,6 +80,7 @@ fun SettingsScreen(
     onExportCsv: () -> Unit,
     onRequestClearHistory: () -> Unit,
     modifier: Modifier = Modifier,
+    scrollState: ScrollState = rememberScrollState(),
 ) {
     val context = LocalContext.current
     val designValid = state.designInput.isEmpty() || (state.designInput.toIntOrNull() ?: 0) in 500..50000
@@ -80,7 +89,7 @@ fun SettingsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(scrollState),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Column(
@@ -232,14 +241,19 @@ fun SettingsScreen(
                     Spacer(Modifier.height(14.dp))
                 }
 
+                val chargeAlertTitle = stringResource(R.string.settings_charge_alert_title, state.chargeAlertThreshold)
                 SettingToggleRow(
-                    title = stringResource(R.string.settings_charge_alert_title, state.chargeAlertThreshold),
+                    title = chargeAlertTitle,
                     description = stringResource(R.string.settings_charge_alert_desc),
                     checked = state.chargeAlertEnabled,
                     onCheckedChange = onToggleChargeAlert,
                 )
                 if (state.chargeAlertEnabled) {
                     Slider(
+                        modifier = Modifier.thresholdSemantics(
+                            chargeAlertTitle,
+                            stringResource(R.string.format_percent, state.chargeAlertThreshold),
+                        ),
                         value = state.chargeAlertThreshold.toFloat(),
                         onValueChange = { onPreviewChargeThreshold((round(it / 5f) * 5f).toInt()) },
                         onValueChangeFinished = onCommitChargeThreshold,
@@ -252,17 +266,17 @@ fun SettingsScreen(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Spacer(Modifier.height(12.dp))
 
+                val tempThresholdText = state.temperatureUnit.formatIntThreshold(context, state.tempAlertThreshold)
+                val tempAlertTitle = stringResource(R.string.settings_temp_alert_title, tempThresholdText)
                 SettingToggleRow(
-                    title = stringResource(
-                        R.string.settings_temp_alert_title,
-                        state.temperatureUnit.formatIntThreshold(context, state.tempAlertThreshold),
-                    ),
+                    title = tempAlertTitle,
                     description = stringResource(R.string.settings_temp_alert_desc),
                     checked = state.tempAlertEnabled,
                     onCheckedChange = onToggleTempAlert,
                 )
                 if (state.tempAlertEnabled) {
                     Slider(
+                        modifier = Modifier.thresholdSemantics(tempAlertTitle, tempThresholdText),
                         value = state.tempAlertThreshold.toFloat(),
                         onValueChange = { onPreviewTempThreshold(round(it).toInt()) },
                         onValueChangeFinished = onCommitTempThreshold,
@@ -275,14 +289,19 @@ fun SettingsScreen(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Spacer(Modifier.height(12.dp))
 
+                val lowAlertTitle = stringResource(R.string.settings_low_alert_title, state.lowAlertThreshold)
                 SettingToggleRow(
-                    title = stringResource(R.string.settings_low_alert_title, state.lowAlertThreshold),
+                    title = lowAlertTitle,
                     description = stringResource(R.string.settings_low_alert_desc),
                     checked = state.lowAlertEnabled,
                     onCheckedChange = onToggleLowAlert,
                 )
                 if (state.lowAlertEnabled) {
                     Slider(
+                        modifier = Modifier.thresholdSemantics(
+                            lowAlertTitle,
+                            stringResource(R.string.format_percent, state.lowAlertThreshold),
+                        ),
                         value = state.lowAlertThreshold.toFloat(),
                         onValueChange = { onPreviewLowThreshold((round(it / 5f) * 5f).toInt()) },
                         onValueChangeFinished = onCommitLowThreshold,
@@ -382,12 +401,16 @@ fun SettingsScreen(
                 }
                 Spacer(Modifier.height(14.dp))
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     OutlinedButton(
                         onClick = onExportCsv,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
                     ) {
                         Text(stringResource(R.string.action_export_csv))
                     }
@@ -395,7 +418,9 @@ fun SettingsScreen(
                         onClick = onRequestClearHistory,
                         enabled = !state.retentionBusy,
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
                     ) {
                         Text(stringResource(R.string.action_clear_history))
                     }
@@ -433,8 +458,11 @@ private fun SettingToggleRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
+    // The whole row is the switch: one 48 dp+ target, named by its title and description for TalkBack.
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -453,6 +481,16 @@ private fun SettingToggleRow(
             )
         }
         Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
+
+/**
+ * Names a threshold slider and reports its real value ("80%", "40 °C") instead of the
+ * position within the slider's range that TalkBack would otherwise announce.
+ */
+private fun Modifier.thresholdSemantics(label: String, valueText: String): Modifier =
+    semantics {
+        contentDescription = label
+        stateDescription = valueText
+    }
