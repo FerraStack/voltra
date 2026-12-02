@@ -132,7 +132,7 @@ fun HealthScreen(
             )
             MetricRow {
                 MetricCard(
-                    title = stringResource(R.string.metric_measured),
+                    title = stringResource(R.string.metric_capacity_estimate),
                     value = estimate.capacityMah?.let { stringResource(R.string.format_mah, it) } ?: dash,
                     hint = stringResource(R.string.metric_capacity_hint),
                     modifier = Modifier.weight(1f),

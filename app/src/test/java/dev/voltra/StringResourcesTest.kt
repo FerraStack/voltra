@@ -107,4 +107,16 @@ class StringResourcesTest {
         assertTrue(english.getValue("widget_health_label").text.contains("~"))
         assertTrue(russian.getValue("widget_health_label").text.contains("~"))
     }
+
+    @Test
+    fun capacityFromChargingSessionsIsLabelledAsAnEstimateNotAMeasurement() {
+        // The Health card shows Estimates.capacityMah, which is derived from qualifying sessions.
+        assertTrue(english.getValue("metric_capacity_estimate").text.contains("Estimated"))
+        assertTrue(russian.getValue("metric_capacity_estimate").text.contains("Оценка"))
+        assertTrue(english.getValue("metric_capacity_hint").text.contains("charging sessions"))
+        assertTrue(russian.getValue("metric_capacity_hint").text.contains("зарядкам"))
+        for ((locale, strings) in listOf("en" to english, "ru" to russian)) {
+            assertTrue("$locale still has the old measured label", "metric_measured" !in strings)
+        }
+    }
 }

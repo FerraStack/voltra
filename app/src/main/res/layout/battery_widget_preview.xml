@@ -12,8 +12,15 @@
         style="@style/Widget.Voltra.Level"
         android:text="@string/widget_preview_level" />
 
+    <!-- The picker cannot choose a line count from the widget size, so the detail takes the height
+         left below the level: three lines at the default 3x2 cell (health estimate included), one
+         line at the 110 by 72 dp minimum, where the level stays whole above it. -->
     <TextView
         android:id="@+id/widget_detail"
         style="@style/Widget.Voltra.Detail"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="top"
+        android:maxLines="3"
         android:text="@string/widget_preview_detail" />
 </LinearLayout>

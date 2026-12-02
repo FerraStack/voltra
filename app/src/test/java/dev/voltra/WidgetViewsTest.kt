@@ -98,13 +98,41 @@ class WidgetViewsTest {
                             assertEquals(message, 0, level.layout.getEllipsisCount(0))
                             assertTextInside(root, level, message)
                             val detail = root.findViewById<TextView>(R.id.widget_detail)
-                            val expectedLines = if (surface == "picker" || height == 72) 1 else if (height == 91) 2 else 3
-                            assertEquals(message, expectedLines, detail.maxLines)
-                            assertTextInside(root, detail, message)
+                            if (surface == "live") {
+                                val expectedLines = if (height == 72) 1 else if (height == 91) 2 else 3
+                                assertEquals(message, expectedLines, detail.maxLines)
+                                assertTextInside(root, detail, message)
+                            } else {
+                                assertPickerDetail(localized, root, detail, height, message)
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * The picker's detail fills the height left under the level. At the default 180 by 110 dp it
+     * must show the whole localized line, health estimate included; at smaller sizes it may drop
+     * trailing lines but never leaves its box or the card.
+     */
+    private fun assertPickerDetail(context: Context, root: View, detail: TextView, height: Int, message: String) {
+        assertTrue(message, detail.top >= root.paddingTop && detail.bottom <= root.height - root.paddingBottom)
+        val layout = detail.layout
+        val room = detail.height - detail.totalPaddingTop - detail.totalPaddingBottom
+        val visibleLines = (0 until layout.lineCount).count { layout.getLineBottom(it) <= room }
+        assertTrue(message, visibleLines >= 1)
+        val x = detail.left + detail.totalPaddingLeft
+        for (line in 0 until visibleLines) {
+            assertTrue(message, x + layout.getLineLeft(line) >= root.paddingLeft)
+            assertTrue(message, x + layout.getLineRight(line) <= root.width - root.paddingRight)
+        }
+        if (height == 110) {
+            assertEquals(message, context.getString(R.string.widget_preview_detail), detail.text.toString())
+            assertEquals(message, layout.lineCount, visibleLines)
+            assertEquals(message, 0, (0 until layout.lineCount).sumOf { layout.getEllipsisCount(it) })
+            assertTrue(message, detail.text.toString().contains(context.getString(R.string.widget_health_label, 94)))
         }
     }
 

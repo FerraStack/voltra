@@ -131,8 +131,8 @@
     <string name="charge_counter_unsupported">не поддерживается</string>
     <string name="section_details">Детали</string>
     <string name="section_estimate">Оценка</string>
-    <string name="metric_measured">Измерено</string>
-    <string name="metric_capacity_hint">Ёмкость</string>
+    <string name="metric_capacity_estimate">Оценка ёмкости</string>
+    <string name="metric_capacity_hint">По зарядкам</string>
     <string name="metric_design">Заводская</string>
     <string name="metric_from_settings">Из настроек</string>
     <string name="label_capacity_history">ИСТОРИЯ ЁМКОСТИ</string>

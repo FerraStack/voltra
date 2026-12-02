@@ -20,6 +20,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -76,36 +79,58 @@ fun SectionLabel(
     )
 }
 
+/**
+ * Heading with a quiet caption. The caption sits at the end of the same line when both texts fit
+ * whole; otherwise it moves under the heading. Neither text is ever truncated: large font or a long
+ * translation wraps instead.
+ */
 @Composable
 fun SectionTitle(
     title: String,
     subtitle: String,
     modifier: Modifier = Modifier,
 ) {
-    Row(
+    val density = LocalDensity.current
+    val gap = with(density) { 8.dp.roundToPx() }
+    val stackedGap = with(density) { 2.dp.roundToPx() }
+    Layout(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.Bottom,
-    ) {
-        Text(
-            text = title,
-            color = MaterialTheme.colorScheme.onSurface,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .weight(1f)
-                .semantics { heading() },
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = subtitle,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 12.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        content = {
+            Text(
+                text = title,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                text = subtitle,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp,
+            )
+        },
+    ) { measurables, constraints ->
+        val width = constraints.maxWidth
+        val titleMeasurable = measurables[0]
+        val subtitleMeasurable = measurables[1]
+        val titleWide = titleMeasurable.maxIntrinsicWidth(Constraints.Infinity)
+        val subtitleWide = subtitleMeasurable.maxIntrinsicWidth(Constraints.Infinity)
+        if (titleWide + gap + subtitleWide <= width) {
+            val titlePlaceable = titleMeasurable.measure(Constraints(maxWidth = titleWide))
+            val subtitlePlaceable = subtitleMeasurable.measure(Constraints(maxWidth = subtitleWide))
+            val height = maxOf(titlePlaceable.height, subtitlePlaceable.height)
+            layout(width, height) {
+                titlePlaceable.placeRelative(0, height - titlePlaceable.height)
+                subtitlePlaceable.placeRelative(width - subtitlePlaceable.width, height - subtitlePlaceable.height)
+            }
+        } else {
+            val titlePlaceable = titleMeasurable.measure(Constraints(maxWidth = width))
+            val subtitlePlaceable = subtitleMeasurable.measure(Constraints(maxWidth = width))
+            layout(width, titlePlaceable.height + stackedGap + subtitlePlaceable.height) {
+                titlePlaceable.placeRelative(0, 0)
+                subtitlePlaceable.placeRelative(0, titlePlaceable.height + stackedGap)
+            }
+        }
     }
 }
 
