@@ -79,6 +79,13 @@ Light/dark column: `both` means the bug is the same in both themes; otherwise th
 
 ## Rendered verification
 
+The follow-up compared 144 reviewed and 144 revised native widget states at the three reported
+sizes on APIs 30 and 34, in light/dark, en/ru and 100%, 150% and 200% font. The revised level
+occupied its full 38 dp text line in every case, and the optional detail stayed inside the card.
+Some optional detail is intentionally ellipsized. The 72 revised API 34 frames were inspected
+as light/dark comparison sheets. This headless Android View probe did not run Gradle or an
+emulator, and did not exercise Compose, real launcher insets or live resizing.
+
 The Android workflow runs the required Gradle tasks and the release APK signature check. On the
 revised PR it also runs `.github/scripts/render-ui-audit.sh` on a hosted API 34 emulator and uploads
 the `voltra-ui-audit` artifact. Treat capture output as pending until the matching run completes.
