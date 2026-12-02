@@ -40,6 +40,8 @@ enum class NavDestination {
 
 data class VoltraUiState(
     val snapshot: BatterySnapshot? = null,
+    /** True when the first snapshot could not be read, so the app can offer a retry instead of spinning forever. */
+    val loadFailed: Boolean = false,
     val selectedTab: NavDestination = NavDestination.OVERVIEW,
     val isRefreshing: Boolean = false,
     val retentionBusy: Boolean = false,
@@ -204,6 +206,7 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
                         }
                         state.copy(
                             snapshot = snapshot,
+                            loadFailed = false,
                             chartDays = adjustedDays,
                             isRefreshing = false,
                         )
@@ -212,8 +215,11 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update { it.copy(isRefreshing = false) }
                 }
             }.onFailure {
-                if (userInitiated) {
-                    _uiState.update { it.copy(isRefreshing = false) }
+                _uiState.update {
+                    it.copy(
+                        isRefreshing = if (userInitiated) false else it.isRefreshing,
+                        loadFailed = it.snapshot == null,
+                    )
                 }
             }
             syncSystemStatus()
