@@ -5,12 +5,15 @@
     <string name="nav_history">История</string>
     <string name="nav_health">Здоровье</string>
     <string name="nav_settings">Настройки</string>
-    <string name="header_overview">Твоя батарея</string>
+    <string name="header_overview">Ваша батарея</string>
     <string name="header_history">История батареи</string>
     <string name="header_health">Здоровье батареи</string>
     <string name="header_settings">Настройки</string>
     <string name="cd_open_settings">Открыть настройки</string>
     <string name="cd_dismiss">Скрыть</string>
+    <string name="cd_loading">Загрузка данных батареи</string>
+    <string name="load_failed_message">Не удалось прочитать данные батареи.</string>
+    <string name="action_retry">Повторить</string>
 
     <!-- States & domain enums -->
     <string name="state_charged">Заряжено</string>
@@ -95,7 +98,7 @@
     <string name="metric_avg_current_hint">По данным системы</string>
     <string name="metric_energy">Энергия</string>
     <string name="metric_energy_hint">Остаток</string>
-    <string name="note_power_and_forecast">Мощность рассчитана по току и напряжению батареи; это не мощность адаптера. Прогноз появится после 10 минут и снижения заряда на 2%% в измеренной сессии и зависит от сценария использования.</string>
+    <string name="note_power_and_forecast" formatted="false">Мощность рассчитана по току и напряжению батареи; это не мощность адаптера. Прогноз появится после 10 минут и снижения заряда на 2% в измеренной сессии и зависит от сценария использования.</string>
 
     <string name="section_current_session">Текущая сессия</string>
     <string name="label_since_observed">С НАЧАЛА НАБЛЮДЕНИЯ</string>
@@ -120,7 +123,7 @@
     <string name="label_capacity_estimate">ОЦЕНКА ЁМКОСТИ</string>
     <string name="health_of_design_capacity">от заводской ёмкости</string>
     <string name="health_summary_detail">Подходящих зарядок: %1$d. Взвешенная медиана по диапазону заряда для последних 10 сессий. Оценка по счётчику заряда может отличаться от реальной ёмкости.</string>
-    <string name="health_over_100_warning">Оценка выше 100%%: проверьте заводскую ёмкость и повторите измерение.</string>
+    <string name="health_over_100_warning" formatted="false">Оценка выше 100%: проверьте заводскую ёмкость и повторите измерение.</string>
     <string name="metric_cycles">Циклы</string>
     <string name="metric_wear">Потеря</string>
     <string name="metric_approximate">Приблизительно</string>
@@ -137,7 +140,7 @@
     <string name="capacity_chart_range">Диапазон: %1$d–%2$d мА·ч · %3$d измер.</string>
     <string name="cd_capacity_chart">История оценок ёмкости по %1$d сессиям, последнее значение %2$d мА·ч</string>
     <string name="health_howto_title">Как получить оценку</string>
-    <string name="health_howto_body">1. Укажите заводскую ёмкость в настройках.\n\n2. Зарядите телефон минимум на 10%% за 5 минут или дольше, пока Voltra собирает измерения.\n\n3. Если телефон поддерживает счётчик заряда, здесь появится оценка.</string>
+    <string name="health_howto_body" formatted="false">1. Укажите заводскую ёмкость в настройках.\n\n2. Зарядите телефон минимум на 10% за 5 минут или дольше, пока Voltra собирает измерения.\n\n3. Если телефон поддерживает счётчик заряда, здесь появится оценка.</string>
     <string name="action_set_design_capacity">Указать ёмкость →</string>
     <string name="section_device">Устройство</string>
     <string name="detail_model">Модель</string>
@@ -154,7 +157,7 @@
     <string name="chart_title_current">ТОК</string>
     <string name="chart_label_current">Ток</string>
     <string name="chart_title_voltage">НАПРЯЖЕНИЕ</string>
-    <string name="chart_label_voltage">Вольтаж</string>
+    <string name="chart_label_voltage">Напряжение</string>
     <string name="range_24h">24 ч</string>
     <string name="range_7d">7 дн</string>
     <string name="range_30d">30 дн</string>
@@ -210,7 +213,7 @@
     <string name="settings_charge_alert_title">Напомнить при %1$d%%</string>
     <string name="settings_charge_alert_desc">Проверяется во время измерений; фоновое уведомление может задержаться. Зарядка не останавливается.</string>
     <string name="settings_temp_alert_title">Температура от %1$s</string>
-    <string name="settings_temp_alert_desc">Оповещение при следующем измерении на уровне порога, со сбросом на 2 °C ниже.</string>
+    <string name="settings_temp_alert_desc">Оповещение при следующем измерении на уровне порога, со сбросом, когда батарея остынет на 2 °C (3,6 °F).</string>
     <string name="settings_low_alert_title">Низкий заряд: %1$d%%</string>
     <string name="settings_low_alert_desc">Оповещение при разряде; возможно с задержкой между замерами.</string>
 
@@ -266,7 +269,8 @@
     <!-- Widget -->
     <string name="widget_description">Заряд, температура и оценка здоровья батареи</string>
     <string name="widget_no_data">Нет данных</string>
+    <string name="widget_cd_level">Уровень заряда %1$s</string>
     <string name="widget_temp_label">Температура %1$s</string>
-    <string name="widget_health_label">Здоровье %1$d%%</string>
-    <string name="widget_preview_detail">Разряд · 14:30 · Температура 31,4 °C · Здоровье 94%</string>
+    <string name="widget_health_label">Здоровье ~%1$d%%</string>
+    <string name="widget_preview_detail">Разряд · 14:30 · Температура 31,4 °C · Здоровье ~94%</string>
 </resources>
