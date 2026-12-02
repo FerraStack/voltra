@@ -3,24 +3,31 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/widget_background"
-    android:gravity="center_vertical"
     android:orientation="vertical"
-    android:padding="16dp">
+    android:padding="12dp">
 
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:letterSpacing="0.22"
+        android:maxLines="1"
         android:text="@string/brand_wordmark"
-        android:textColor="#BCF36B"
+        android:textColor="@color/widget_brand"
         android:textSize="11sp"
         android:textStyle="bold" />
 
     <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:autoSizeMaxTextSize="32sp"
+        android:autoSizeMinTextSize="14sp"
+        android:autoSizeStepGranularity="1sp"
+        android:autoSizeTextType="uniform"
+        android:gravity="center_vertical|start"
+        android:maxLines="1"
         android:text="@string/widget_preview_level"
-        android:textColor="#EEF4EA"
+        android:textColor="@color/widget_level_text"
         android:textSize="32sp"
         android:textStyle="bold" />
 
@@ -30,6 +37,6 @@
         android:ellipsize="end"
         android:maxLines="3"
         android:text="@string/widget_preview_detail"
-        android:textColor="#9CAB9F"
+        android:textColor="@color/widget_detail_text"
         android:textSize="12sp" />
 </LinearLayout>

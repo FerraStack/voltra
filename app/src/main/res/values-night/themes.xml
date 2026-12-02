@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.Voltra" parent="android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#101713</item>
+        <item name="android:windowBackground">@color/window_background</item>
     </style>
 </resources>
