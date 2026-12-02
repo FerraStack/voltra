@@ -197,7 +197,7 @@ fun OverviewScreen(
                     )
                 }
 
-                // Device readings grid (2 columns compact, 4 columns wide)
+                // Device readings grid, with fewer columns at large font sizes
                 SectionTitle(
                     title = stringResource(R.string.section_metrics),
                     subtitle = stringResource(R.string.section_metrics_sub),
@@ -274,8 +274,8 @@ fun OverviewScreen(
                                 SectionLabel(stringResource(R.string.label_since_observed))
                                 Spacer(Modifier.height(5.dp))
                                 Text(
-                                    text = stringResource(
-                                        R.string.format_level_range,
+                                    text = Formatters.levelRange(
+                                        context,
                                         currentSession.start.level,
                                         reading.level,
                                     ),

@@ -240,8 +240,8 @@ fun HistoryScreen(
                             modifier = Modifier.weight(1f),
                         )
                         Text(
-                            text = stringResource(
-                                R.string.format_level_range,
+                            text = Formatters.levelRange(
+                                context,
                                 session.start.level,
                                 session.end.level,
                             ),

@@ -32,7 +32,7 @@ import dev.voltra.ui.components.CapacityChart
 import dev.voltra.ui.components.DetailLine
 import dev.voltra.ui.components.MetricCard
 import dev.voltra.ui.components.MetricRow
-import dev.voltra.ui.components.cappedFontSizeSp
+import dev.voltra.ui.components.cappedFontSize
 import dev.voltra.ui.components.NoteText
 import dev.voltra.ui.components.Panel
 import dev.voltra.ui.components.SectionLabel
@@ -73,7 +73,7 @@ fun HealthScreen(
                 Text(
                     text = estimate.healthPercent?.let { stringResource(R.string.format_percent, it) } ?: dash,
                     color = MaterialTheme.colorScheme.primary,
-                    fontSize = cappedFontSizeSp(58f, LocalDensity.current.fontScale, 1.3f).sp,
+                    fontSize = LocalDensity.current.cappedFontSize(58.sp, maxScale = 1.3f),
                     maxLines = 1,
                     fontWeight = FontWeight.Bold,
                 )

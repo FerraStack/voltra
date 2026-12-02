@@ -95,6 +95,14 @@ class StringResourcesTest {
     }
 
     @Test
+    fun temperatureResetCopyUsesAnOffsetBelowTheThresholdInBothLanguages() {
+        val en = english.getValue("settings_temp_alert_desc").text
+        val ru = russian.getValue("settings_temp_alert_desc").text
+        assertTrue(en.contains("2 °C (3.6 °F) below the threshold"))
+        assertTrue(ru.contains("2 °C (3,6 °F) ниже порога"))
+    }
+
+    @Test
     fun widgetHealthLabelMarksTheValueAsAnEstimate() {
         assertTrue(english.getValue("widget_health_label").text.contains("~"))
         assertTrue(russian.getValue("widget_health_label").text.contains("~"))

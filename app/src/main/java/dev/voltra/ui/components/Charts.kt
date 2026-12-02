@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,7 +34,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.voltra.Observation
@@ -112,6 +112,10 @@ enum class ChartMetric {
     }
 }
 
+internal fun List<Pair<Observation, Float>>.resolveSelection(
+    selected: Observation?,
+): Pair<Observation, Float>? = selected?.let { sample -> firstOrNull { it.first == sample } }
+
 @Composable
 fun HistoryChart(
     points: List<Observation>,
@@ -139,10 +143,13 @@ fun HistoryChart(
     val span = days * 24 * 60 * 60_000L
     val earliest = nowMs - span
 
-    // Keyed on the chart settings only: the 15 s refresh builds a new `points` list each time and
-    // must not clear the reading the user is inspecting.
-    var scrubbedPoint by remember(days, metric, temperatureUnit) {
-        mutableStateOf<Pair<Observation, Float>?>(null)
+    // Compare the whole sample, since distinct observations can share a timestamp.
+    // Resolve both the readout and marker against the current window and metric.
+    var selected by remember(days, metric, temperatureUnit) { mutableStateOf<Observation?>(null) }
+    val selection = selected
+    val active = remember(validPoints, selection) { validPoints.resolveSelection(selection) }
+    LaunchedEffect(selection, active) {
+        if (selection != null && active == null && selected == selection) selected = null
     }
 
     fun findNearest(touchX: Float, width: Float): Pair<Observation, Float>? {
@@ -163,7 +170,6 @@ fun HistoryChart(
 
     Column(modifier = modifier.fillMaxWidth()) {
         // Scrubbing readout bar
-        val active = scrubbedPoint
         if (active != null) {
             Row(
                 modifier = Modifier
@@ -177,16 +183,14 @@ fun HistoryChart(
                     text = Formatters.dateTime(active.first.time),
                     color = muted,
                     fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = metric.formatValue(context, active.second, temperatureUnit),
-                    color = lineColor,
+                    color = onSurface,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
-                    maxLines = 1,
                 )
             }
             Spacer(Modifier.height(8.dp))
@@ -226,18 +230,18 @@ fun HistoryChart(
                     .semantics { contentDescription = chartDescription }
                     .pointerInput(validPoints, earliest, span) {
                         detectTapGestures { offset ->
-                            val hit = findNearest(offset.x, size.width.toFloat())
-                            scrubbedPoint = if (scrubbedPoint?.first?.time == hit?.first?.time) null else hit
+                            val hit = findNearest(offset.x, size.width.toFloat())?.first
+                            selected = if (selected == hit) null else hit
                         }
                     }
                     .pointerInput(validPoints, earliest, span) {
                         detectHorizontalDragGestures(
                             onDragStart = { offset ->
-                                scrubbedPoint = findNearest(offset.x, size.width.toFloat())
+                                selected = findNearest(offset.x, size.width.toFloat())?.first
                             },
                             onHorizontalDrag = { change, _ ->
                                 change.consume()
-                                scrubbedPoint = findNearest(change.position.x, size.width.toFloat())
+                                selected = findNearest(change.position.x, size.width.toFloat())?.first
                             },
                         )
                     },
@@ -286,7 +290,7 @@ fun HistoryChart(
                     }
                 }
 
-                scrubbedPoint?.let { (obs, value) ->
+                active?.let { (obs, value) ->
                     val pt = toOffset(obs, value)
                     drawLine(
                         color = onSurface.copy(alpha = 0.45f),

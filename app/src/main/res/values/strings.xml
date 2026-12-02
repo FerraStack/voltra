@@ -110,7 +110,7 @@
 
     <string name="section_current_session">Current session</string>
     <string name="label_since_observed">SINCE OBSERVATION STARTED</string>
-    <string name="format_level_range" translatable="false">%1$d%% → %2$d%%</string>
+    <string name="format_level_range" translatable="false">%1$s → %2$s</string>
     <string name="session_started_meta">Started %1$s · %2$d samples</string>
 
     <string name="label_data_collection">DATA COLLECTION</string>
@@ -221,10 +221,13 @@
     <string name="settings_notifications_blocked_body">Allow notifications in Android settings so Voltra can deliver battery reminders and monitoring status.</string>
     <string name="action_notification_settings">Notification settings</string>
     <string name="settings_charge_alert_title">Charge reminder at %1$d%%</string>
+    <string name="settings_charge_alert_threshold">Charge reminder threshold</string>
     <string name="settings_charge_alert_desc">Checked when samples are taken; background alerts may be delayed. Voltra does not stop charging.</string>
     <string name="settings_temp_alert_title">Temperature alert at %1$s</string>
-    <string name="settings_temp_alert_desc">Notifies on the next reading reaching the threshold, and resets once the battery cools by 2 °C (3.6 °F).</string>
+    <string name="settings_temp_alert_threshold">Temperature alert threshold</string>
+    <string name="settings_temp_alert_desc">Notifies on the next reading reaching the threshold and resets when a reading is at least 2 °C (3.6 °F) below the threshold.</string>
     <string name="settings_low_alert_title">Low battery alert at %1$d%%</string>
+    <string name="settings_low_alert_threshold">Low battery alert threshold</string>
     <string name="settings_low_alert_desc">Notifies while discharging; subject to sampling intervals.</string>
 
     <string name="settings_group_appearance">Appearance &amp; Units</string>

@@ -33,6 +33,8 @@ class ThemeContrastTest {
     private fun check(name: String, scheme: ColorScheme) {
         val text = listOf(
             "onBackground/background" to (scheme.onBackground to scheme.background),
+            "chart value on readout" to (scheme.onSurface to scheme.surfaceContainerHigh),
+            "chart timestamp on readout" to (scheme.onSurfaceVariant to scheme.surfaceContainerHigh),
             "onSurface/surfaceContainer" to (scheme.onSurface to scheme.surfaceContainer),
             "onSurfaceVariant/surfaceContainer" to (scheme.onSurfaceVariant to scheme.surfaceContainer),
             "onSurfaceVariant/background" to (scheme.onSurfaceVariant to scheme.background),

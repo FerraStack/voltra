@@ -211,10 +211,13 @@
     <string name="settings_notifications_blocked_body">Разрешите уведомления в настройках Android, чтобы Voltra могла показывать напоминания и статус мониторинга.</string>
     <string name="action_notification_settings">Настройки уведомлений</string>
     <string name="settings_charge_alert_title">Напомнить при %1$d%%</string>
+    <string name="settings_charge_alert_threshold">Порог напоминания о заряде</string>
     <string name="settings_charge_alert_desc">Проверяется во время измерений; фоновое уведомление может задержаться. Зарядка не останавливается.</string>
     <string name="settings_temp_alert_title">Температура от %1$s</string>
-    <string name="settings_temp_alert_desc">Оповещение при следующем измерении на уровне порога, со сбросом, когда батарея остынет на 2 °C (3,6 °F).</string>
+    <string name="settings_temp_alert_threshold">Порог оповещения о температуре</string>
+    <string name="settings_temp_alert_desc">Оповещение при следующем измерении на уровне порога. Сброс — при температуре не менее чем на 2 °C (3,6 °F) ниже порога.</string>
     <string name="settings_low_alert_title">Низкий заряд: %1$d%%</string>
+    <string name="settings_low_alert_threshold">Порог оповещения о низком заряде</string>
     <string name="settings_low_alert_desc">Оповещение при разряде; возможно с задержкой между замерами.</string>
 
     <string name="settings_group_appearance">Оформление и единицы</string>

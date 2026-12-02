@@ -17,7 +17,7 @@ jobs:
   build:
     name: Test, lint, and build APKs
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
@@ -70,4 +70,15 @@ jobs:
         with:
           name: voltra-debug
           path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7
+
+      - name: Render the UI audit on hosted Android
+        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        run: bash .github/scripts/render-ui-audit.sh
+
+      - uses: actions/upload-artifact@v4
+        if: always() && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
+        with:
+          name: voltra-ui-audit
+          path: ${{ runner.temp }}/voltra-ui-audit
           retention-days: 7

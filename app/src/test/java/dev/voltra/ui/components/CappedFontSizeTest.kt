@@ -1,26 +1,25 @@
 package dev.voltra.ui.components
 
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.sp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CappedFontSizeTest {
     @Test
-    fun followsFontScaleUpToTheCap() {
-        assertEquals(48f, cappedFontSizeSp(48f, 1.0f, 1.3f), 0.001f)
-        assertEquals(48f, cappedFontSizeSp(48f, 0.85f, 1.3f), 0.001f)
-        assertEquals(48f, cappedFontSizeSp(48f, 1.3f, 1.3f), 0.001f)
-    }
-
-    @Test
-    fun stopsGrowingPastTheCap() {
-        // At 2.0x the system multiplies sp by 2, so the requested sp must shrink to keep 48 * 1.3 dp.
-        assertEquals(48f * 1.3f, cappedFontSizeSp(48f, 2.0f, 1.3f) * 2.0f, 0.001f)
-        assertTrue(cappedFontSizeSp(48f, 2.0f, 1.3f) < 48f)
-    }
-
-    @Test
-    fun ignoresAnInvalidFontScale() {
-        assertEquals(48f, cappedFontSizeSp(48f, 0f, 1.3f), 0.001f)
+    fun renderedNumbersNeverShrinkAsFontScaleIncreases() {
+        for ((base, cap) in listOf(48f to 1.2f, 58f to 1.3f)) {
+            var previous = 0f
+            for (scale in listOf(0.85f, 1f, 1.15f, 1.3f, 1.5f, 1.8f, 2f)) {
+                with(Density(density = 2f, fontScale = scale)) {
+                    val rendered = cappedFontSize(base.sp, cap).toDp().value
+                    assertTrue("$base sp shrank from $previous to $rendered dp at $scale", rendered >= previous - 0.01f)
+                    assertEquals(minOf(base.sp.toDp().value, base * cap), rendered, 0.01f)
+                    if (scale == 1f) assertEquals(base, rendered, 0.01f)
+                    previous = rendered
+                }
+            }
+        }
     }
 }

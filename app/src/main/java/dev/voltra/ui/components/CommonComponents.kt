@@ -25,6 +25,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -32,9 +34,11 @@ import androidx.compose.ui.unit.sp
  * Font size in sp that follows the user's font scale up to [maxScale] and stays put beyond it.
  * Used for hero numbers that sit inside fixed-size shapes and would otherwise overflow them.
  */
-internal fun cappedFontSizeSp(baseSp: Float, fontScale: Float, maxScale: Float): Float {
-    if (fontScale <= 0f) return baseSp
-    return baseSp * minOf(fontScale, maxScale) / fontScale
+internal fun Density.cappedFontSize(base: TextUnit, maxScale: Float): TextUnit {
+    val cap = (base.value * maxScale).dp
+    // Android scales large and small text differently. Cap the rendered dp, then invert the
+    // same conversion so the requested size still uses the user's current font settings.
+    return if (base.toDp() <= cap) base else cap.toSp()
 }
 
 data class MetricItem(
@@ -133,8 +137,6 @@ fun MetricCard(
             color = MaterialTheme.colorScheme.onSurface,
             fontSize = 20.sp,
             fontWeight = FontWeight.Bold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
         )
         Text(
             text = hint,

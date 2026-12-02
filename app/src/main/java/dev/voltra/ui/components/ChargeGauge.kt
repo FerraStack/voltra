@@ -33,8 +33,8 @@ fun ChargeGauge(
 ) {
     val dash = stringResource(R.string.placeholder_dash)
     val levelText = if (level >= 0) stringResource(R.string.format_percent, level) else dash
-    // The ring is a fixed 182 dp, so the centre number follows font scale only up to 1.3x.
-    val levelSize = cappedFontSizeSp(48f, LocalDensity.current.fontScale, 1.3f)
+    // Leave room inside the fixed 182 dp ring for the widest reading (100%).
+    val levelSize = LocalDensity.current.cappedFontSize(48.sp, maxScale = 1.2f)
     val gaugeDescription = stringResource(R.string.cd_charge_gauge, levelText, stateDescription)
     val trackColor = LocalVoltraColors.current.gaugeTrack
     val progressColor = MaterialTheme.colorScheme.primary
@@ -75,7 +75,7 @@ fun ChargeGauge(
             Text(
                 text = levelText,
                 color = MaterialTheme.colorScheme.onSurface,
-                fontSize = levelSize.sp,
+                fontSize = levelSize,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-2).sp,
                 maxLines = 1,

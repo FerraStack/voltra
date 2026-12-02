@@ -1,49 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-    Widget card. The level text takes whatever height remains after the wordmark and the
-    detail line and shrinks to fit, so the smallest resizable cell does not clip any row.
--->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:background="@drawable/widget_background"
-    android:orientation="vertical"
-    android:padding="12dp">
+    style="@style/Widget.Voltra.BatteryCard">
 
     <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:letterSpacing="0.22"
-        android:maxLines="1"
-        android:text="@string/brand_wordmark"
-        android:textColor="@color/widget_brand"
-        android:textSize="11sp"
-        android:textStyle="bold" />
+        style="@style/Widget.Voltra.Wordmark"
+        android:text="@string/brand_wordmark" />
 
     <TextView
         android:id="@+id/widget_level"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:autoSizeMaxTextSize="32sp"
-        android:autoSizeMinTextSize="14sp"
-        android:autoSizeStepGranularity="1sp"
-        android:autoSizeTextType="uniform"
-        android:gravity="center_vertical|start"
-        android:maxLines="1"
-        android:text="@string/placeholder_dash"
-        android:textColor="@color/widget_level_text"
-        android:textSize="32sp"
-        android:textStyle="bold" />
+        style="@style/Widget.Voltra.Level"
+        android:text="@string/placeholder_dash" />
 
     <TextView
         android:id="@+id/widget_detail"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:ellipsize="end"
-        android:maxLines="3"
-        android:text="@string/widget_no_data"
-        android:textColor="@color/widget_detail_text"
-        android:textSize="12sp" />
+        style="@style/Widget.Voltra.Detail"
+        android:text="@string/widget_no_data" />
 </LinearLayout>

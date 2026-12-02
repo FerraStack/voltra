@@ -251,7 +251,7 @@ fun SettingsScreen(
                 if (state.chargeAlertEnabled) {
                     Slider(
                         modifier = Modifier.thresholdSemantics(
-                            chargeAlertTitle,
+                            stringResource(R.string.settings_charge_alert_threshold),
                             stringResource(R.string.format_percent, state.chargeAlertThreshold),
                         ),
                         value = state.chargeAlertThreshold.toFloat(),
@@ -276,7 +276,7 @@ fun SettingsScreen(
                 )
                 if (state.tempAlertEnabled) {
                     Slider(
-                        modifier = Modifier.thresholdSemantics(tempAlertTitle, tempThresholdText),
+                        modifier = Modifier.thresholdSemantics(stringResource(R.string.settings_temp_alert_threshold), tempThresholdText),
                         value = state.tempAlertThreshold.toFloat(),
                         onValueChange = { onPreviewTempThreshold(round(it).toInt()) },
                         onValueChangeFinished = onCommitTempThreshold,
@@ -299,7 +299,7 @@ fun SettingsScreen(
                 if (state.lowAlertEnabled) {
                     Slider(
                         modifier = Modifier.thresholdSemantics(
-                            lowAlertTitle,
+                            stringResource(R.string.settings_low_alert_threshold),
                             stringResource(R.string.format_percent, state.lowAlertThreshold),
                         ),
                         value = state.lowAlertThreshold.toFloat(),

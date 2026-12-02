@@ -61,6 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -253,7 +254,12 @@ fun VoltraApp(
             .background(MaterialTheme.colorScheme.background),
     ) {
         val useRail = maxWidth >= 600.dp
-        val metricColumns = if (maxWidth >= 720.dp) 4 else 2
+        val largeText = LocalDensity.current.fontScale >= 1.5f
+        val metricColumns = when {
+            maxWidth >= 720.dp -> if (largeText) 2 else 4
+            largeText -> 1
+            else -> 2
+        }
 
         val body: @Composable (Modifier) -> Unit = { contentModifier ->
             Column(

@@ -66,6 +66,15 @@ object Formatters {
         },
     )
 
+    fun levelRange(context: Context, start: Int, end: Int): String {
+        fun endpoint(level: Int): String = if (level in 0..100) {
+            context.getString(R.string.format_percent, level)
+        } else {
+            context.getString(R.string.placeholder_dash)
+        }
+        return context.getString(R.string.format_level_range, endpoint(start), endpoint(end))
+    }
+
     fun sessionType(context: Context, charging: Boolean, plugged: Boolean): String = context.getString(
         when {
             charging -> R.string.state_charging

@@ -35,8 +35,8 @@ class MainActivity : ComponentActivity() {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
             val darkTheme = shouldUseDarkTheme(state.themeMode)
             DisposableEffect(darkTheme) {
-                // The in-app theme can differ from the system one; keep the window behind Compose
-                // (cold start, rotation, keyboard) in the same colour as the app surface.
+                // Match the activity window and system bars to the in-app theme once composed.
+                // Android's starting window is selected before this activity code runs.
                 val scheme = if (darkTheme) VoltraDarkColorScheme else VoltraLightColorScheme
                 window.setBackgroundDrawable(ColorDrawable(scheme.background.toArgb()))
                 enableEdgeToEdge(

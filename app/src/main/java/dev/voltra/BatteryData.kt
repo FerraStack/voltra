@@ -237,8 +237,8 @@ class BatteryRepository internal constructor(
         return reading
     }
 
-    @Synchronized
-    private fun sampleInternal(): Reading {
+    // A widget resize can redraw without collecting a sample or evaluating alerts.
+    internal fun readBattery(): Reading {
         val intent = app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
@@ -257,7 +257,7 @@ class BatteryRepository internal constructor(
         val isCharging = plugged != 0 && status == BatteryManager.BATTERY_STATUS_CHARGING
         val isFull = status == BatteryManager.BATTERY_STATUS_FULL
         val powerManager = app.getSystemService(Context.POWER_SERVICE) as PowerManager
-        val reading = Reading(
+        return Reading(
             level = if (level >= 0 && scale > 0 && level <= scale) level * 100 / scale else -1,
             charging = isCharging,
             full = isFull,
@@ -285,7 +285,10 @@ class BatteryRepository internal constructor(
             technology = intent?.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY)?.takeIf { it.isNotBlank() },
             plugType = plugged,
         )
+    }
 
+    private fun sampleInternal(): Reading {
+        val reading = readBattery()
         val chargingEnded = lastObservedCharging && !reading.charging
         if (lastObservedCharging != reading.charging) {
             lastObservedCharging = reading.charging
