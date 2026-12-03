@@ -394,7 +394,8 @@ class UiAuditScreenshotTest {
             scrollToEdge(top = true)
             val anchor = activity.getString(R.string.settings_group_history).uppercase()
             val anchorBefore = bounds(show(anchor, scroll = true, exact = true)).top
-            val offsetBefore = scrollRead().value
+            val readBefore = scrollRead()
+            val offsetBefore = readBefore.value
             assertTrue("Precondition: Settings is scrolled away from the top ($offsetBefore px)", offsetBefore > 0)
             capture("p10-anchor-before-recreate")
             recreateActivity(fixtureSnapshot) { onMain { activity.recreate() } }
@@ -402,9 +403,11 @@ class UiAuditScreenshotTest {
             // same anchor at the same place.
             assertEquals(NavDestination.SETTINGS, states.value.selectedTab)
             awaitPageLaidOut()
-            val offsetAfter = scrollRead().value
+            val readAfter = scrollRead()
+            val offsetAfter = readAfter.value
+            if (!restoresOffset(offsetBefore, offsetAfter)) capture("failure-p11-offset")
             assertTrue(
-                "Settings scroll offset was not restored: $offsetBefore px -> $offsetAfter px",
+                "Settings scroll offset was not restored: $readBefore -> $readAfter",
                 restoresOffset(offsetBefore, offsetAfter),
             )
             val anchorNode = findNow(anchor, exact = true) ?: error("Anchor '$anchor' is gone after recreation")
