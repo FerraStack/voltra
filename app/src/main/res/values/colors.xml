@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Window background shown before Compose draws; mirrors VoltraLightColorScheme.background. -->
+    <color name="window_background">#F4F7F3</color>
+
+    <!-- Home-screen widget palette. The widget keeps one dark card in every system theme. -->
+    <color name="widget_surface">#1B2620</color>
+    <color name="widget_stroke">#2E3D34</color>
+    <color name="widget_brand">#BCF36B</color>
+    <color name="widget_level_text">#EEF4EA</color>
+    <color name="widget_detail_text">#9CAB9F</color>
+</resources>

@@ -281,13 +281,8 @@ class BatteryRepository internal constructor(
         return reading
     }
 
-    /**
-     * Reads the battery now. With [record] false that is all it does: nothing is saved, no alert is evaluated and the
-     * charging bookkeeping is left for the next recorded reading, so a caller that must not change the history (the
-     * refresh after an import, whose summary promised the dates the history would cover) can still show a reading.
-     */
-    @Synchronized
-    private fun sampleInternal(record: Boolean = true): Reading {
+    // A widget resize can redraw without collecting a sample or evaluating alerts.
+    internal fun readBattery(): Reading {
         val intent = app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
@@ -306,7 +301,7 @@ class BatteryRepository internal constructor(
         val isCharging = plugged != 0 && status == BatteryManager.BATTERY_STATUS_CHARGING
         val isFull = status == BatteryManager.BATTERY_STATUS_FULL
         val powerManager = app.getSystemService(Context.POWER_SERVICE) as PowerManager
-        val reading = Reading(
+        return Reading(
             level = if (level >= 0 && scale > 0 && level <= scale) level * 100 / scale else -1,
             charging = isCharging,
             full = isFull,
@@ -334,7 +329,16 @@ class BatteryRepository internal constructor(
             technology = intent?.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY)?.takeIf { it.isNotBlank() },
             plugType = plugged,
         )
+    }
 
+    /**
+     * Reads the battery now. With [record] false that is all it does: nothing is saved, no alert is evaluated and the
+     * charging bookkeeping is left for the next recorded reading, so a caller that must not change the history (the
+     * refresh after an import, whose summary promised the dates the history would cover) can still show a reading.
+     */
+    @Synchronized
+    private fun sampleInternal(record: Boolean = true): Reading {
+        val reading = readBattery()
         if (!record) return reading
 
         val chargingEnded = lastObservedCharging && !reading.charging

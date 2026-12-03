@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
@@ -34,6 +37,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,6 +61,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -123,6 +132,16 @@ fun VoltraApp(
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    // One scroll state per tab so switching tabs does not throw the reader back to the top.
+    val overviewScroll = rememberScrollState()
+    val historyScroll = rememberScrollState()
+    val healthScroll = rememberScrollState()
+    val settingsScroll = rememberScrollState()
+
+    // Settings, History and Health are reached from Overview, so Back returns there before leaving the app.
+    BackHandler(enabled = state.snapshot != null && state.selectedTab != NavDestination.OVERVIEW) {
+        viewModel.selectTab(NavDestination.OVERVIEW)
+    }
 
     val monitorPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         viewModel.onMonitorPermissionResult(granted)
@@ -268,10 +287,33 @@ fun VoltraApp(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
+                .background(MaterialTheme.colorScheme.background)
+                .safeDrawingPadding(),
             contentAlignment = Alignment.Center,
         ) {
-            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+            if (state.loadFailed) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.load_failed_message),
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = 16.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                    Button(onClick = { viewModel.refresh(userInitiated = true) }) {
+                        Text(stringResource(R.string.action_retry))
+                    }
+                }
+            } else {
+                val loadingDescription = stringResource(R.string.cd_loading)
+                CircularProgressIndicator(
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.semantics { contentDescription = loadingDescription },
+                )
+            }
         }
         return
     }
@@ -284,7 +326,12 @@ fun VoltraApp(
             .background(MaterialTheme.colorScheme.background),
     ) {
         val useRail = maxWidth >= 600.dp
-        val metricColumns = if (maxWidth >= 720.dp) 4 else 2
+        val largeText = LocalDensity.current.fontScale >= 1.5f
+        val metricColumns = when {
+            maxWidth >= 720.dp -> if (largeText) 2 else 4
+            largeText -> 1
+            else -> 2
+        }
 
         val body: @Composable (Modifier) -> Unit = { contentModifier ->
             Column(
@@ -300,7 +347,7 @@ fun VoltraApp(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Column {
+                    Column(Modifier.weight(1f)) {
                         Text(
                             text = stringResource(R.string.brand_wordmark),
                             color = MaterialTheme.colorScheme.primary,
@@ -313,6 +360,7 @@ fun VoltraApp(
                             color = MaterialTheme.colorScheme.onBackground,
                             fontSize = 27.sp,
                             fontWeight = FontWeight.Bold,
+                            modifier = Modifier.semantics { heading() },
                         )
                     }
                     if (state.selectedTab != NavDestination.SETTINGS) {
@@ -341,6 +389,7 @@ fun VoltraApp(
                             onRefresh = { viewModel.refresh(userInitiated = true) },
                             onOpenSettings = { viewModel.selectTab(NavDestination.SETTINGS) },
                             onDismissSetup = viewModel::dismissSetupCard,
+                            scrollState = overviewScroll,
                         )
                         NavDestination.HISTORY -> HistoryScreen(
                             state = state,
@@ -349,11 +398,13 @@ fun VoltraApp(
                             onSelectDays = viewModel::selectChartDays,
                             onShowMoreSessions = viewModel::showMoreSessions,
                             onExportCsv = ::triggerCsvExport,
+                            scrollState = historyScroll,
                         )
                         NavDestination.HEALTH -> HealthScreen(
                             state = state,
                             snapshot = currentSnapshot,
                             onOpenSettings = { viewModel.selectTab(NavDestination.SETTINGS) },
+                            scrollState = healthScroll,
                         )
                         NavDestination.SETTINGS -> SettingsScreen(
                             state = state,
@@ -406,6 +457,7 @@ fun VoltraApp(
                             onImportBackup = { importLauncher.launch(arrayOf("*/*")) },
                             onCancelImportRead = viewModel::cancelImportRead,
                             onRequestClearHistory = viewModel::requestClearHistory,
+                            scrollState = settingsScroll,
                         )
                     }
                 }
