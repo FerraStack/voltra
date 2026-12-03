@@ -170,9 +170,13 @@ jobs:
           mkdir -p bench
           for round in 1 2 3; do
             for arm in base head; do
-              (cd "$arm" && ./gradlew :app:cleanTestDebugUnitTest :app:testDebugUnitTest \
-                --tests 'dev.voltra.RecordBenchmarkTest' -i --console=plain) > "bench/$arm-$round.log" 2>&1
-              grep -c '^ *BENCH ' "bench/$arm-$round.log" || true
+              if ! (cd "$arm" && ./gradlew :app:cleanTestDebugUnitTest :app:testDebugUnitTest \
+                --tests 'dev.voltra.RecordBenchmarkTest' -i --console=plain) > "bench/$arm-$round.log" 2>&1; then
+                echo "::error::the $arm run of round $round failed; the end of its log follows"
+                tail -n 80 "bench/$arm-$round.log"
+                exit 1
+              fi
+              echo "$arm round $round: $(grep -c '^ *BENCH ' "bench/$arm-$round.log") BENCH lines"
             done
           done
 

@@ -128,7 +128,8 @@ class ImportPlan(
  *     the collector would prune on its next saves is not "restored". The window is measured from [SURVIVAL_MARGIN_MS]
  *     after the import, because the app saves a reading right after every import (and that save prunes by its own
  *     time): a row that would be pruned by it is outside the window now, so a Replace can never report success and
- *     then lose every row it restored.
+ *     then lose every row it restored. The commit also stores that decision ([ImportPlan.survivalFloorMs]) and the
+ *     recorder's first save after the import prunes by it, so a clock that has moved on by then cannot overrule it.
  *  4. If the history would exceed the sample cap, the oldest rows *of the file* (by time, earlier position first on a
  *     tie) are dropped. A merge never evicts a stored row, so no input order can push out newer local history.
  *     The cap is [CAPACITY], one below the table's size limit: the recorder evicts the first row by insertion order
