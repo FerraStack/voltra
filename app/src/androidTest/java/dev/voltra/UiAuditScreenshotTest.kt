@@ -1292,9 +1292,12 @@ class UiAuditScreenshotTest {
                 node.config.any { entry ->
                     entry.key.name in setOf("ContentDescription", "StateDescription", "ProgressBarRangeInfo", "Role", "SetProgress")
                 }
-        }.joinToString(" | ") { node ->
-            "#${node.id} parent=${node.parent?.id} ${node.config.joinToString(",") { "${it.key.name}=${it.value}" }}"
-        }
+        }.flatMap { node -> listOf(node) + generateSequence(node.parent) { it.parent }.take(3).toList() }
+            .distinctBy { it.id }
+            .joinToString(" | ") { node ->
+                "#${node.id} parent=${node.parent?.id} merges=${node.isMergingSemanticsOfDescendants} " +
+                    node.config.joinToString(",") { "${it.key.name}=${it.value}".take(70) }
+            }
     }
 
     private fun captureAfter(
