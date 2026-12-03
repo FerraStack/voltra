@@ -1356,8 +1356,23 @@ class UiAuditScreenshotTest {
             val spot = locate(text, asDescription, exact)
             if (spot != null) {
                 val area = spot.area
-                if (area == null || (spot.target.top >= area.top && spot.target.bottom <= area.bottom)) {
-                    val node = awaitAccessibilityNode(text, asDescription, exact, spot.target)
+                // A graphic that is taller than the scroll area (the gauge on a 360 dp tall landscape window
+                // at 200% font) cannot be whole; it is shown when it covers the whole area, centred, and
+                // that is reported. A Text is never given this: its words must be whole.
+                val tallGraphic = asDescription && area != null && spot.target.height() > area.height()
+                val coversArea = tallGraphic && area != null &&
+                    spot.target.top <= area.top + 1f && spot.target.bottom >= area.bottom - 1f
+                if (area == null || coversArea || (spot.target.top >= area.top && spot.target.bottom <= area.bottom)) {
+                    if (coversArea) {
+                        trace("note: '$text' is ${spot.target.height()} px tall in a scroll area of ${area?.height()} px, so it is shown covering it")
+                    }
+                    // The tree clips a node to the scroll area, so a taller graphic is looked for as its visible part.
+                    val visible = if (coversArea && area != null) {
+                        RectF(spot.target.left, maxOf(spot.target.top, area.top), spot.target.right, minOf(spot.target.bottom, area.bottom))
+                    } else {
+                        spot.target
+                    }
+                    val node = awaitAccessibilityNode(text, asDescription, exact, visible)
                     if (node != null) {
                         slow("show '$text' (attempt ${attempt + 1})", started)
                         return node
