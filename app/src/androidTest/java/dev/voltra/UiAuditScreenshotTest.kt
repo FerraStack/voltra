@@ -355,8 +355,8 @@ class UiAuditScreenshotTest {
             val currentTicks = listOf(high, (low + high) / 2f, low).map(ChartMetric.CURRENT::formatAxis)
             val currentChart = activity.getString(R.string.chart_label_current)
             show(currentChart, scroll = true, asDescription = true)
-            assertWhole(show(currentTicks[0], exact = true), 10f, bold = false)
-            assertWhole(show(currentTicks[2], exact = true), 10f, bold = false)
+            assertWhole(show(currentTicks[0], scroll = true, exact = true), 10f, bold = false)
+            assertWhole(show(currentTicks[2], scroll = true, exact = true), 10f, bold = false)
             assertTicksOnGrid(show(currentChart, asDescription = true), currentTicks)
             capture("p07-history-current-ticks")
 
@@ -471,7 +471,7 @@ class UiAuditScreenshotTest {
             val capacityHigh = (capacities.max() * 1.1f).coerceAtLeast(capacityLow + 1f)
             val capacityTicks = listOf(capacityHigh, (capacityLow + capacityHigh) / 2f, capacityLow).map { "${it.toInt()}" }
             show(capacityChart, scroll = true, asDescription = true)
-            for (tick in capacityTicks) show(tick, exact = true)
+            for (tick in capacityTicks) show(tick, scroll = true, exact = true)
             assertTicksOnGrid(show(capacityChart, asDescription = true), capacityTicks)
             capture("p15-health-capacity-chart")
         } finally {
