@@ -1362,7 +1362,7 @@ class UiAuditScreenshotTest {
      * accessibility tree lags).
      */
     private fun awaitAccessibilityNode(text: String, asDescription: Boolean, exact: Boolean, target: RectF): AccessibilityNodeInfo? {
-        val deadline = SystemClock.uptimeMillis() + 3_000L
+        val deadline = SystemClock.uptimeMillis() + 10_000L
         while (true) {
             val node = nodes().filter { it.isVisibleToUser }.firstOrNull { candidate ->
                 val label = if (asDescription) candidate.contentDescription else candidate.text ?: candidate.contentDescription
