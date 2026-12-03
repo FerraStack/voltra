@@ -59,7 +59,34 @@ jobs:
           path: ~/.m2/repository/org/robolectric
           key: robolectric-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts') }}
 
-      # Only this step is retried: it resolves and downloads the plugins and libraries that the compile,
+      # On a cache miss, fetch the two runtime jars the tests ask for (Android 11 and 14 for the API 30
+      # and 34 tests of Robolectric 4.16.1) with curl's own retries, in the layout Robolectric uses, so the
+      # test step does not have to download them. A file is moved into place only when complete. If a file
+      # cannot be fetched (for example after a Robolectric upgrade names other builds), Robolectric
+      # downloads what it needs itself, as before. Keep the names in step with `robolectric` in
+      # gradle/libs.versions.toml.
+      - name: Prefetch the Robolectric runtime jars (retried)
+        if: steps.robolectric-cache.outputs.cache-hit != 'true'
+        run: |
+          base=https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented
+          for build in 11-robolectric-6757853-i7 14-robolectric-10818077-i7; do
+            dir="$HOME/.m2/repository/org/robolectric/android-all-instrumented/$build"
+            mkdir -p "$dir"
+            for ext in jar jar.sha512 pom pom.sha512; do
+              name="android-all-instrumented-$build.$ext"
+              [ -s "$dir/$name" ] && continue
+              if curl --fail --silent --show-error --location \
+                --retry 5 --retry-all-errors --retry-delay 15 \
+                --output "$dir/$name.part" "$base/$build/$name"; then
+                mv "$dir/$name.part" "$dir/$name"
+              else
+                rm -f "$dir/$name.part"
+                echo "::warning::Could not prefetch $name; Robolectric will download it"
+              fi
+            done
+          done
+
+      # Only the two prefetch steps retry: this one resolves and downloads the plugins and libraries that the compile,
       # unit-test and APK tasks need, so a Maven Central error does not fail the run. It runs no test and
       # no lint, and it sleeps only between attempts.
       - name: Prefetch Gradle dependencies (retried)
