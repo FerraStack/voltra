@@ -1265,7 +1265,11 @@ class UiAuditScreenshotTest {
             "${it.className} visible=${it.isVisibleToUser} state=${it.stateDescription} range=${it.rangeInfo} " +
                 "text=${it.text} ${bounds(it).flattenToString()}"
         }
-        assertEquals("Nodes named '$label': $named", before, node.stateDescription?.toString())
+        assertEquals(
+            "Nodes named '$label': $named; Compose: ${semanticsAround(bounds(node))}",
+            before,
+            node.stateDescription?.toString(),
+        )
         capture(name)
         assertTrue(
             "Could not adjust $label using its accessibility action",
@@ -1276,6 +1280,21 @@ class UiAuditScreenshotTest {
         )
         idle()
         assertEquals(after, show(label, asDescription = true).stateDescription?.toString())
+    }
+
+    /** The unmerged Compose semantics of every node that overlaps [box]: what each one says about itself. */
+    private fun semanticsAround(box: Rect): String = readSemantics { all ->
+        all.filter { node ->
+            val origin = node.positionInRoot
+            val left = origin.x + composeOrigin[0]
+            val top = origin.y + composeOrigin[1]
+            left < box.right && left + node.size.width > box.left && top < box.bottom && top + node.size.height > box.top &&
+                node.config.any { entry ->
+                    entry.key.name in setOf("ContentDescription", "StateDescription", "ProgressBarRangeInfo", "Role", "SetProgress")
+                }
+        }.joinToString(" | ") { node ->
+            "#${node.id} parent=${node.parent?.id} ${node.config.joinToString(",") { "${it.key.name}=${it.value}" }}"
+        }
     }
 
     private fun captureAfter(
