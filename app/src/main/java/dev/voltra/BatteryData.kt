@@ -128,6 +128,8 @@ class BatteryRepository internal constructor(
     context: Context,
     private val history: HistoryStore,
     private val ownsStore: Boolean,
+    /** The clock that stamps every reading the recorder takes; a test puts it on its fixture clock. */
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     constructor(context: Context) : this(context, HistoryStore.getInstance(context), ownsStore = false)
 
@@ -156,38 +158,41 @@ class BatteryRepository internal constructor(
     @Volatile
     internal var onSnapshot: ((Boolean) -> Unit)? = null
 
-    /** History plus the retention setting, for writing a backup file. Design capacity and other settings stay local. */
+    /**
+     * History plus the retention setting, for writing a backup file. Design capacity and other settings stay local.
+     * The file also says which source each reading comes from (this phone, or an import), so a phone that restores it
+     * never joins readings of two phones into one session ([StoredRows.sources]).
+     */
     @Synchronized
-    fun backupContents(appVersion: String, now: Long = System.currentTimeMillis()): BackupContents =
-        BackupContents(
+    fun backupContents(appVersion: String, now: Long = System.currentTimeMillis()): BackupContents {
+        val stored = history.storedRows()
+        return BackupContents(
             formatVersion = HistoryBackup.FORMAT_VERSION,
             schemaVersion = HistoryStore.SCHEMA_VERSION,
             appVersion = appVersion,
             createdMs = now,
             retentionDays = history.retentionDays(),
-            samples = history.observations(),
+            samples = stored.observations,
+            sources = stored.sources,
         )
+    }
 
     @Synchronized
     fun previewImport(contents: BackupContents, now: Long = System.currentTimeMillis()): ImportPreview =
         HistoryBackup.preview(contents, history.observations(), history.retentionDays(), now)
 
     /**
-     * Applies an already-validated backup. Serialized with [sample] and [snapshot]; the store re-plans inside its
-     * transaction and refuses when the result differs from [expected], the outcome the user was shown. The capacity
-     * estimate is recomputed from the new history on next use.
+     * Merges an already-validated backup into the history. Serialized with [sample] and [snapshot]; the store re-plans
+     * inside its transaction and refuses when the result differs from [expected], the outcome the user was shown. The
+     * capacity estimate is recomputed from the new history on next use.
      */
     @Synchronized
     fun importHistory(
         contents: BackupContents,
-        mode: ImportMode,
         expected: ImportOutcome? = null,
         now: Long = System.currentTimeMillis(),
     ): ImportOutcome {
-        if (mode == ImportMode.REPLACE && contents.formatVersion < 1) {
-            throw ImportException(ImportRefusal.REPLACE_NOT_ALLOWED)
-        }
-        val result = history.importSamples(contents.samples, mode, contents.retentionDays, now, expected)
+        val result = history.importSamples(contents.samples, contents.retentionDays, now, expected, contents.sources)
         invalidateCapacityCache()
         return result
     }
@@ -328,6 +333,7 @@ class BatteryRepository internal constructor(
             },
             technology = intent?.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY)?.takeIf { it.isNotBlank() },
             plugType = plugged,
+            time = clock(),
         )
     }
 

@@ -231,7 +231,7 @@ object Sessions {
 class StoredRows(
     val observations: List<Observation>,
     private val local: List<Boolean>,
-    /** Per row, the import generation that added it (0 for a row this device recorded or a Replace restored). */
+    /** Per row, the import generation that added it (0 for a row this device recorded). */
     generations: List<Int> = List(observations.size) { 0 },
 ) {
     init {
@@ -239,9 +239,10 @@ class StoredRows(
     }
 
     /**
-     * Per row, where it came from: [LOCAL_SOURCE] for a row this device recorded itself, otherwise the import it came
-     * from (a Replace is generation 0, the n-th Merge generation n). Readings of two sources are two phones' readings
-     * (or two files'): they are never one session and never one rate ([Sessions.group]).
+     * Per row, where it came from: [LOCAL_SOURCE] for a row this device recorded itself, otherwise the import
+     * generation it came from (see [HistoryStore.importSamples]: a merge numbers each source its file names with a
+     * generation of its own). Readings of two sources are two phones' readings (or two files'): they are never one
+     * session and never one rate ([Sessions.group]).
      */
     val sources: List<Int> = observations.indices.map { if (local[it]) LOCAL_SOURCE else generations[it] }
 
@@ -387,9 +388,9 @@ class HistoryStore(
         db.beginTransaction()
         try {
             // Decisions compare against the last row this device recorded itself, never against a row an import added
-            // (a merge, or a replace that restored the old phone's history): an imported sample must not hide a real
-            // transition or a clock jump from the recorder. Where a row came from is the `local` column; the eviction
-            // generation `imported` is a different question.
+            // (the old phone's history, merged in): an imported sample must not hide a real transition or a clock jump
+            // from the recorder. Where a row came from is the `local` column; the eviction generation `imported` is a
+            // different question.
             val latest = db.rawQuery(
                 "SELECT time, level, plugged, charging, screen_on, plug_type, temperature FROM samples " +
                     "WHERE local = 1 ORDER BY id DESC LIMIT 1",
@@ -441,18 +442,17 @@ class HistoryStore(
                     r.voltage?.let { put("voltage_mv", it) }
                 }
                 db.insertWithOnConflict("samples", null, values, SQLiteDatabase.CONFLICT_REPLACE)
-                // Every save prunes by its own time. An import keeps only rows that stay inside the window for
-                // [ImportPlanner.RESTORE_GRACE_MS] after it (see [ImportPlanner.plan]), so nothing an import reported as
-                // restored depends on how many saves have happened since.
+                // Every save prunes by its own time, by the same boundary an import judges the file's rows by (see
+                // [ImportPlanner.plan]): a row dated before `save time - retention` goes, one dated at it stays.
                 // Guard against clock forward jumps (> 365 days) wiping historical data.
                 if (!suspiciousForwardJump) {
                     db.delete("samples", "time < ?", arrayOf((r.time - retentionDays(db) * DAY_MS).toString()))
                 }
                 // Over the cap, the newest import generation goes first (oldest row first within it): rows the device
-                // recorded itself, and rows a replace restored, are generation 0 and go last, and rows an earlier merge
-                // added go after the rows the current merge added. So no merge can push a row that was already stored
-                // out earlier than it would have gone without that merge. The lookup is served by [EVICTION_INDEX_SQL]:
-                // with nothing imported this is the base behaviour (lowest id first) at the cost of one index probe.
+                // recorded itself are generation 0 and go last, and rows an earlier merge added go after the rows the
+                // current merge added. So no merge can push a row that was already stored out earlier than it would
+                // have gone without that merge. The lookup is served by [EVICTION_INDEX_SQL]: with nothing imported
+                // this is the base behaviour (lowest id first) at the cost of one index probe.
                 val excess = DatabaseUtils.queryNumEntries(db, "samples") - MAX_SAMPLES
                 if (excess > 0) {
                     db.execSQL(
@@ -476,8 +476,8 @@ class HistoryStore(
 
     /**
      * The stored rows in insertion order. For each: the eviction generation that added it (0 for a row the device
-     * recorded or a Replace restored, n for a row the n-th Merge since then added; see [record]'s cap eviction), and
-     * whether this device recorded it itself.
+     * recorded, higher for a row a merge added; see [record]'s cap eviction), and whether this device recorded it
+     * itself.
      */
     private fun readRows(db: SQLiteDatabase): RowSet {
         val result = mutableListOf<Observation>()
@@ -511,42 +511,40 @@ class HistoryStore(
     }
 
     /**
-     * Imports already-validated [samples] in one transaction. The plan ([ImportPlanner]) is computed inside the
-     * transaction, which holds the database write lock, from the rows and retention actually stored at that moment, so
-     * a collector write, a retention change or the passage of time since the summary was shown cannot slip past it:
-     *  - if [expected] (the outcome the user agreed to) no longer matches, [ImportRefusal.PLAN_CHANGED] is thrown and
-     *    nothing changes. For a replace that includes the exact set of stored rows being deleted;
-     *  - a replace that would store nothing is refused ([ImportRefusal.NOTHING_TO_RESTORE]) instead of erasing history;
-     *  - a replace needs [backupRetentionDays], which only a checksummed backup carries ([ImportRefusal.REPLACE_NOT_ALLOWED]).
-     * A merge never deletes a stored row. Any exception rolls everything back: previous rows and retention setting
-     * stay as they were.
+     * Merges already-validated [samples] into the history in one transaction. The plan ([ImportPlanner]) is computed
+     * inside the transaction, which holds the database write lock, from the rows and retention actually stored at that
+     * moment, so a collector write, a retention change or the passage of time since the summary was shown cannot slip
+     * past it: if [expected] (the outcome the user agreed to) no longer matches, [ImportRefusal.PLAN_CHANGED] is thrown
+     * and nothing changes. A merge never deletes a stored row. Any exception rolls everything back: previous rows and
+     * retention setting stay as they were.
+     *
+     * [sources] says which source of the file each sample comes from ([BackupContents.sources]; null: all one). Every
+     * source a merge adds gets an import generation of its own, so the rows of two phones never become one session,
+     * however they were woven together.
      */
     fun importSamples(
         samples: List<Observation>,
-        mode: ImportMode,
         backupRetentionDays: Int?,
         now: Long = System.currentTimeMillis(),
         expected: ImportOutcome? = null,
+        sources: List<Int>? = null,
     ): ImportOutcome {
         require(samples.size <= MAX_SAMPLES) { "Too many samples: ${samples.size}" }
         require(backupRetentionDays == null || backupRetentionDays in RETENTION_OPTIONS)
-        if (mode == ImportMode.REPLACE && backupRetentionDays == null) {
-            throw ImportException(ImportRefusal.REPLACE_NOT_ALLOWED)
-        }
+        require(sources == null || sources.size == samples.size) { "One source per sample is needed" }
         val db = writableDatabase
         db.beginTransaction()
         try {
             val currentRetention = retentionDays(db)
             val stored = readRows(db)
             val existing = stored.observations
-            val plan = ImportPlanner.plan(samples, existing, mode, currentRetention, backupRetentionDays, now)
+            val plan = ImportPlanner.plan(samples, existing, currentRetention, backupRetentionDays, now, sources)
             val outcome = plan.outcome
             if (expected != null && !outcome.agreesWith(expected)) throw ImportException(ImportRefusal.PLAN_CHANGED)
             if (outcome.stored == 0) {
-                if (mode == ImportMode.REPLACE) throw ImportException(ImportRefusal.NOTHING_TO_RESTORE)
                 // Nothing new to add: leave the history and the retention setting exactly as they are.
                 db.setTransactionSuccessful()
-                return outcome.copy(retentionDays = currentRetention, existingLost = 0, totalAfter = existing.size)
+                return outcome.copy(retentionDays = currentRetention, totalAfter = existing.size)
             }
             if (outcome.retentionDays != currentRetention) {
                 val values = ContentValues().apply {
@@ -555,17 +553,19 @@ class HistoryStore(
                 }
                 check(db.insertWithOnConflict("history_settings", null, values, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
             }
-            // A merge gives the rows it adds the next generation number and leaves every stored row's generation and
+            // A merge gives the rows it adds the next generation numbers and leaves every stored row's generation and
             // origin as they were: the recorder evicts the newest generation first, so rows already on the device
-            // always rank ahead of the rows this merge adds. A replace stores the backup as the device's history for
-            // eviction (generation 0) but, like every row from a file, not as a row this device recorded itself.
+            // always rank ahead of the rows this merge adds. The rows of one source of the file share a generation and
+            // the rows of different sources never do (numbered in the order the sources first appear), so the sources
+            // stay apart afterwards ([StoredRows.sources]). No row from a file is a row this device recorded itself.
             val generation = (stored.generations.maxOrNull() ?: 0) + 1
+            val generationOfSource = HashMap<Int, Int>()
             var nextExisting = 0
-            val rows = plan.added.map { added ->
-                when {
-                    mode == ImportMode.REPLACE -> StoredOrigin(0, local = false)
-                    added -> StoredOrigin(generation, local = false)
-                    else -> StoredOrigin(stored.generations[nextExisting], stored.local[nextExisting++])
+            val rows = plan.fileSources.map { source ->
+                if (source == null) {
+                    StoredOrigin(stored.generations[nextExisting], stored.local[nextExisting++])
+                } else {
+                    StoredOrigin(generation + generationOfSource.getOrPut(source) { generationOfSource.size }, local = false)
                 }
             }
             db.delete("samples", null, null)

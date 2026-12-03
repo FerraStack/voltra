@@ -57,8 +57,7 @@ import java.util.TimeZone
 
 /**
  * Renders the Appearance and History & Data sections (idle, while a picked file is being read, and while the import
- * commits), the import preview (backup and plain CSV) and the Replace confirmation to PNG files, so a reviewer can look
- * at them. It runs only when CI passes `-Pvoltra.screenshotDir=<dir>` (see app/build.gradle.kts); an ordinary test run
+ * commits) and the import preview (backup and plain CSV) to PNG files, so a reviewer can look at them. It runs only when CI passes `-Pvoltra.screenshotDir=<dir>` (see app/build.gradle.kts); an ordinary test run
  * skips it and writes nothing.
  *
  * Each case is one (language, theme, font scale) on a phone-sized screen (411 x 891 dp). The language, night mode and
@@ -87,7 +86,7 @@ class ImportScreenshotsTest(
     @get:Rule
     val composeRule = createEmptyComposeRule()
 
-    private enum class Screen { SETTINGS, READING, COMMITTING, PREVIEW, LEGACY, REPLACE }
+    private enum class Screen { SETTINGS, READING, COMMITTING, PREVIEW, LEGACY }
 
     private val now = 1_796_000_000_000L
     private var previousLocale: Locale? = null
@@ -220,12 +219,9 @@ class ImportScreenshotsTest(
                             ),
                         )
                         when (screen) {
-                            Screen.PREVIEW, Screen.LEGACY, Screen.REPLACE -> ImportDialogs(
+                            Screen.PREVIEW, Screen.LEGACY -> ImportDialogs(
                                 preview = if (screen == Screen.LEGACY) legacy else full,
-                                confirmReplace = screen == Screen.REPLACE,
                                 onDismissImport = {},
-                                onDismissReplace = {},
-                                onRequestReplace = {},
                                 onConfirm = {},
                             )
                             else -> Unit
@@ -284,13 +280,6 @@ class ImportScreenshotsTest(
             "6-import-preview-plain-csv",
             string(R.string.dialog_import_range, legacy.sampleCount, Formatters.date(legacy.firstMs), Formatters.date(legacy.lastMs)),
         )
-        screen = Screen.REPLACE
-        composeRule.waitForIdle()
-        val replace = requireNotNull(full.replace)
-        capturePages(
-            "7-replace-confirmation",
-            string(R.string.dialog_replace_body, full.existingCount, replace.stored, replace.retentionDays),
-        )
     }
 
     @Test
@@ -306,10 +295,7 @@ class ImportScreenshotsTest(
                         SettingsScreenForTest(state = VoltraUiState())
                         ImportDialogs(
                             preview = if (screen == Screen.LEGACY) legacy else full,
-                            confirmReplace = screen == Screen.REPLACE,
                             onDismissImport = {},
-                            onDismissReplace = {},
-                            onRequestReplace = {},
                             onConfirm = {},
                         )
                     }
@@ -326,13 +312,6 @@ class ImportScreenshotsTest(
         captureWhole(
             "6-import-preview-plain-csv",
             string(R.string.dialog_import_range, legacy.sampleCount, Formatters.date(legacy.firstMs), Formatters.date(legacy.lastMs)),
-        )
-        screen = Screen.REPLACE
-        composeRule.waitForIdle()
-        val replace = requireNotNull(full.replace)
-        captureWhole(
-            "7-replace-confirmation",
-            string(R.string.dialog_replace_body, full.existingCount, replace.stored, replace.retentionDays),
         )
     }
 
@@ -378,11 +357,10 @@ class ImportScreenshotsTest(
             frame(name)
         }
 
-        show("8-snackbar-merged-and-pruned", importSummaryText(app, ImportMode.MERGE, preview.merge))
-        show("9-snackbar-replaced", importSummaryText(app, ImportMode.REPLACE, requireNotNull(preview.replace)))
-        show("10-snackbar-provider-busy", importRefusedText(app, BackupException(BackupError.PROVIDER_BUSY)))
-        show("11-snackbar-readers-busy", importRefusedText(app, BackupException(BackupError.READERS_BUSY)))
-        show("12-snackbar-refused-corrupt", importRefusedText(app, BackupException(BackupError.CHECKSUM_MISMATCH)))
+        show("8-snackbar-merged-and-pruned", importSummaryText(app, preview.merge))
+        show("9-snackbar-provider-busy", importRefusedText(app, BackupException(BackupError.PROVIDER_BUSY)))
+        show("10-snackbar-readers-busy", importRefusedText(app, BackupException(BackupError.READERS_BUSY)))
+        show("11-snackbar-refused-corrupt", importRefusedText(app, BackupException(BackupError.CHECKSUM_MISMATCH)))
         // The two saturation causes read differently and each names its own way out.
         assertTrue(
             importErrorText(app, BackupException(BackupError.PROVIDER_BUSY)) != importErrorText(app, BackupException(BackupError.READERS_BUSY)),

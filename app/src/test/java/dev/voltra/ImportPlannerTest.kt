@@ -26,32 +26,70 @@ class ImportPlannerTest {
     private fun plan(
         incoming: List<Observation>,
         existing: List<Observation> = emptyList(),
-        mode: ImportMode = ImportMode.MERGE,
         current: Int = 30,
         backup: Int? = 30,
         at: Long = now,
-    ) = ImportPlanner.plan(incoming, existing, mode, current, backup, at)
+        sources: List<Int>? = null,
+    ) = ImportPlanner.plan(incoming, existing, current, backup, at, sources)
 
     @Test
-    fun replaceThatWouldStoreNothingIsVisibleInThePlan() {
-        // One valid-looking sample that is 40 days old, retention 30: the old code promised 1 and stored 0.
-        val result = plan(listOf(obs(now - 40 * day, 50)), listOf(obs(now - minute * 10, 90)), ImportMode.REPLACE, backup = 30)
+    fun anImportThatWouldStoreNothingIsVisibleInThePlanAndDeletesNothing() {
+        // One valid-looking sample that is 40 days old, retention 30: nothing is stored and the stored row stays.
+        val stored = listOf(obs(now - minute * 10, 90))
+        val result = plan(listOf(obs(now - 40 * day, 50)), stored, backup = 30)
         assertEquals(0, result.outcome.stored)
         assertEquals(1, result.outcome.outsideRetention)
-        assertEquals(1, result.outcome.existingLost)
-        assertTrue(result.samples.isEmpty())
+        assertEquals(stored, result.samples)
     }
 
     @Test
     fun postLimitCountsAreWhatThePreviewReports() {
         val incoming = listOf(obs(now - 50 * day, 1), obs(now - 5 * day, 2), obs(now - 10 * minute, 3), obs(now + minute, 4))
-        val outcome = plan(incoming, mode = ImportMode.REPLACE, backup = 30).outcome
+        val outcome = plan(incoming, backup = 30).outcome
         assertEquals(4, outcome.received)
         assertEquals(1, outcome.futureDated)
         assertEquals(1, outcome.outsideRetention)
         assertEquals(2, outcome.stored)
         assertEquals(2, outcome.totalAfter)
         assertEquals(2, outcome.notKept)
+    }
+
+    @Test
+    fun retentionIsJudgedAtExactlyTheBoundaryTheRecorderPrunesBy() {
+        // Thirty-day window at the moment of the import: a row dated before now - 30 days is outside, one dated at it or
+        // later is inside. Nothing is held back for rows near the edge: 30 minutes inside is simply inside.
+        val thirtyMinutesInside = obs(now - 30 * day + 30 * minute, 1)
+        val onTheBoundary = obs(now - 30 * day, 2)
+        val oneMillisecondOutside = obs(now - 30 * day - 1, 3)
+        val aMinuteOutside = obs(now - 30 * day - minute, 4)
+        val result = plan(listOf(aMinuteOutside, oneMillisecondOutside, onTheBoundary, thirtyMinutesInside))
+        assertEquals(2, result.outcome.stored)
+        assertEquals(2, result.outcome.outsideRetention)
+        assertEquals(listOf(2, 1), result.samples.map { it.level })
+
+        // The same on a seven-day window, judged by the setting the merge ends with (the larger of the two).
+        val week = plan(
+            listOf(obs(now - 7 * day + 30 * minute, 1), obs(now - 7 * day - 1, 2)),
+            current = 7,
+            backup = 7,
+        ).outcome
+        assertEquals(1, week.stored)
+        assertEquals(1, week.outsideRetention)
+        // A backup with a longer window widens what the merge keeps (it never shortens retention).
+        assertEquals(2, plan(listOf(obs(now - 20 * day, 1), obs(now - 20 * day - 1, 2)), current = 7, backup = 30).outcome.stored)
+    }
+
+    @Test
+    fun theRowTheRecorderWouldPruneIsTheRowThePlanRefuses() {
+        // The recorder deletes `time < saveTime - retention`; the plan's boundary is the same expression at import time.
+        val retention = 7
+        for (offset in listOf(-1L, 0L, 1L, 30 * minute, 61 * minute)) {
+            val row = obs(now - retention * day + offset, 1)
+            val outcome = plan(listOf(row), current = retention, backup = retention).outcome
+            val prunedAtImportTime = row.time < now - retention * day
+            assertEquals("offset=$offset", if (prunedAtImportTime) 0 else 1, outcome.stored)
+            assertEquals("offset=$offset", if (prunedAtImportTime) 1 else 0, outcome.outsideRetention)
+        }
     }
 
     @Test
@@ -92,14 +130,12 @@ class ImportPlannerTest {
     }
 
     @Test
-    fun aBackupExportedInTheSameMinuteIsPlannedInBothModes() {
+    fun aBackupExportedInTheSameMinuteIsPlannedInFull() {
         val exportedAt = now - 20_000L
         val file = listOf(obs(now - 10 * minute, 80), obs(exportedAt, 79))
-        for (mode in ImportMode.values()) {
-            val outcome = plan(file, mode = mode).outcome
-            assertEquals(mode.name, 2, outcome.stored)
-            assertEquals(mode.name, 0, outcome.futureDated)
-        }
+        val outcome = plan(file).outcome
+        assertEquals(2, outcome.stored)
+        assertEquals(0, outcome.futureDated)
     }
 
     @Test
@@ -110,7 +146,6 @@ class ImportPlannerTest {
         assertEquals(0, result.outcome.stored)
         assertEquals(HistoryStore.MAX_SAMPLES, result.outcome.futureDated)
         assertEquals(live, result.samples)
-        assertEquals(0, result.outcome.existingLost)
     }
 
     @Test
@@ -151,7 +186,6 @@ class ImportPlannerTest {
         // One slot stays free for the recorder's next save, so the import fills at most CAPACITY rows.
         assertEquals(ImportPlanner.CAPACITY, outcome.totalAfter)
         assertEquals(4, outcome.overCap)
-        assertEquals(0, outcome.existingLost)
         assertEquals(ImportPlanner.CAPACITY - 3, outcome.stored)
     }
 
@@ -159,10 +193,10 @@ class ImportPlannerTest {
     fun retentionRules() {
         assertEquals(90, plan(listOf(obs(now - day, 1)), current = 30, backup = 90).outcome.retentionDays)
         assertEquals(30, plan(listOf(obs(now - day, 1)), current = 30, backup = 7).outcome.retentionDays)
-        assertEquals(7, plan(listOf(obs(now - day, 1)), mode = ImportMode.REPLACE, current = 30, backup = 7).outcome.retentionDays)
+        assertEquals(30, plan(listOf(obs(now - day, 1)), current = 30, backup = null).outcome.retentionDays)
         // An archive older than the window is not "restored": the recorder would prune it on its next saves.
         val old = listOf(obs(now - 400 * day, 1), obs(now - 399 * day, 2))
-        val archive = plan(old, listOf(obs(now - 10 * minute, 3)), mode = ImportMode.REPLACE, backup = 7).outcome
+        val archive = plan(old, listOf(obs(now - 10 * minute, 3)), backup = 7).outcome
         assertEquals(0, archive.stored)
         assertEquals(2, archive.outsideRetention)
     }
@@ -200,17 +234,15 @@ class ImportPlannerTest {
         assertEquals(stored, result.samples)
         assertEquals(0, result.outcome.stored)
         assertEquals(1, result.outcome.overCap)
-        assertEquals(0, result.outcome.existingLost)
         assertEquals(cap, result.outcome.totalAfter)
     }
 
     @Test
-    fun anUnverifiedFileIsPlannedLikeAnyMergeAndNeverDeletesStoredRows() {
+    fun anUnverifiedFileIsPlannedLikeAnyOtherAndNeverDeletesStoredRows() {
         // A legacy CSV (no retention in the file) cut exactly at a row boundary looks complete; it still cannot delete.
         val stored = recent(cap, 10 * minute, 30_000L, 11)
         val result = plan(listOf(obs(now - 3 * minute, 99)), stored, backup = null)
         assertEquals(stored, result.samples)
-        assertEquals(0, result.outcome.existingLost)
     }
 
     @Test
@@ -222,7 +254,6 @@ class ImportPlannerTest {
         val older = (0 until cap - 1).map { obs(now - 20 * day + it * 1_000L, 22) }
         val result = plan(listOf(first) + older, local)
         assertEquals(ImportPlanner.CAPACITY, result.outcome.totalAfter)
-        assertEquals(0, result.outcome.existingLost)
         assertEquals(4_999, result.outcome.stored)
         assertEquals(cap - 4_999, result.outcome.overCap)
         // Every local row survives, in its original relative order, and so does the newest row of the file.
@@ -243,20 +274,6 @@ class ImportPlannerTest {
     }
 
     @Test
-    fun replaceConsentIsBoundToTheExactRowsBeingDeleted() {
-        val file = listOf(obs(now - 2 * day, 70))
-        val one = listOf(obs(now - 3 * day, 90))
-        val shown = plan(file, one, ImportMode.REPLACE).outcome
-        assertEquals(1, shown.existingLost)
-        assertTrue(plan(file, one, ImportMode.REPLACE, at = now).outcome.agreesWith(shown))
-        // A second row arrived while the dialog was open: the warning said one, the commit would delete two.
-        val two = one + obs(now - 5 * minute, 85)
-        assertTrue(!plan(file, two, ImportMode.REPLACE).outcome.agreesWith(shown))
-        // Same number of rows but a different row (one replaced): also not what was shown.
-        assertTrue(!plan(file, listOf(obs(now - 3 * day, 91)), ImportMode.REPLACE).outcome.agreesWith(shown))
-    }
-
-    @Test
     fun mergeConsentFailsWhenTheLastFreeSlotIsTaken() {
         val stored = recent(cap - 2, 10 * minute, 30_000L, 11)
         val file = listOf(obs(now - 3 * minute, 99))
@@ -266,7 +283,6 @@ class ImportPlannerTest {
         // The collector took the last slot an import may use: the preview promised an addition that no longer fits.
         val later = plan(file, stored + obs(now - 4 * minute, 12)).outcome
         assertTrue(!later.agreesWith(shown))
-        assertEquals(0, later.existingLost)
     }
 
     @Test
@@ -280,49 +296,29 @@ class ImportPlannerTest {
 
     @Test
     fun anImportLeavesOneSlotForTheRecordersNextSave() {
-        // Merge: one stored row plus a full-size file. Replace: the same file alone. Neither may fill the table.
+        // One stored row plus a full-size file: the import may not fill the table.
         val local = listOf(obs(now - 20 * day, 11))
         val file = (0 until cap - 1).map { obs(now - 19 * day + it * minute, 22) }
         val merge = plan(file, local)
         assertEquals(ImportPlanner.CAPACITY, merge.outcome.totalAfter)
         assertEquals(local, merge.samples.filter { it.level == 11 })
-        val replace = plan(file + obs(now - 10 * minute, 23), local, ImportMode.REPLACE)
-        assertEquals(ImportPlanner.CAPACITY, replace.outcome.totalAfter)
-        assertEquals(1, replace.outcome.overCap)
-    }
-
-    @Test
-    fun replaceConsentIsNotFooledByAHashCollisionBetweenTwoHistories() {
-        // Timestamps whose Long.hashCode is the same: the former 32-bit List.hashCode fingerprint could not tell the
-        // two one-row histories apart, so a row recorded and another pruned in the meantime kept the consent valid.
-        val first = 1_791_410_065_410L
-        val second = 1_800_000_000_000L
-        assertEquals(first.hashCode(), second.hashCode())
-        assertEquals(listOf(obs(first, 50)).hashCode(), listOf(obs(second, 50)).hashCode())
-        val file = listOf(obs(now - 2 * day, 70))
-        val shown = plan(file, listOf(obs(first, 50)), ImportMode.REPLACE).outcome
-        val later = plan(file, listOf(obs(second, 50)), ImportMode.REPLACE).outcome
-        assertEquals(shown.existingLost, later.existingLost)
-        assertTrue(!later.agreesWith(shown))
     }
 
     @Test
     fun consentFailsWhenTheKeptOrSkippedRowsSwapWhileTheCountsStayTheSame() {
-        // 7-day window, judged ImportPlanner.RESTORE_GRACE_MS past the import. Preview: row A (7 days minus 90 minutes
-        // old) is kept and row B (ten minutes ahead) is future-dated. Forty minutes later A has left the window and B
-        // is valid: one kept, one skipped in both, yet different rows.
-        val a = obs(now - 7 * day + 90 * minute, 1)
+        // 7-day window, judged at the moment of the import. Preview: row A (20 minutes inside the window) is kept and
+        // row B (ten minutes ahead) is future-dated. Forty minutes later A has left the window and B is valid: one
+        // kept, one skipped in both, yet different rows.
+        val a = obs(now - 7 * day + 20 * minute, 1)
         val b = obs(now + 10 * minute, 2)
-        for (mode in ImportMode.values()) {
-            val shown = plan(listOf(a, b), mode = mode, current = 7, backup = 7).outcome
-            val later = plan(listOf(a, b), mode = mode, current = 7, backup = 7, at = now + 40 * minute).outcome
-            assertEquals(mode.name, shown.stored, later.stored)
-            assertEquals(mode.name, shown.overCap, later.overCap)
-            assertEquals(1, shown.futureDated)
-            assertEquals(1, later.outsideRetention)
-            assertTrue(mode.name, !later.agreesWith(shown))
-            assertTrue(mode.name, shown.keptFingerprint != later.keptFingerprint)
-        }
+        val shown = plan(listOf(a, b), current = 7, backup = 7).outcome
+        val later = plan(listOf(a, b), current = 7, backup = 7, at = now + 40 * minute).outcome
+        assertEquals(shown.stored, later.stored)
+        assertEquals(shown.overCap, later.overCap)
+        assertEquals(1, shown.futureDated)
+        assertEquals(1, later.outsideRetention)
+        assertTrue(!later.agreesWith(shown))
+        assertTrue(shown.keptFingerprint != later.keptFingerprint)
     }
 
     @Test
@@ -339,5 +335,57 @@ class ImportPlannerTest {
         assertTrue(ImportPlanner.fingerprint(listOf(row, other)) != ImportPlanner.fingerprint(listOf(other, row)))
         assertEquals(base, ImportPlanner.fingerprint(listOf(row.copy())))
         assertEquals(64, base.length)
+    }
+
+    // --- sources: the rows of different phones stay different sources through every limit ---------------------------
+
+    @Test
+    fun aFileWithoutSourcesGivesEveryAddedRowSourceZeroAndLeavesStoredRowsAlone() {
+        val stored = listOf(obs(now - 3 * day, 50))
+        val result = plan(listOf(obs(now - 4 * day, 40), obs(now - 2 * day, 55)), stored)
+        assertEquals(listOf(0, null, 0), result.fileSources)
+        assertEquals(listOf(true, false, true), result.added)
+        assertEquals(listOf(40, 55), result.keptRows.map { it.level })
+    }
+
+    @Test
+    fun theSourceOfEveryKeptRowFollowsItThroughDuplicatesFutureRowsRetentionAndTheCap() {
+        val stored = listOf(obs(now - 3 * day, 50))
+        val file = listOf(
+            obs(now - 50 * day, 1), // source 0, outside the window
+            obs(now - 3 * day, 50), // source 1, already stored
+            obs(now + day, 2), // source 1, future-dated
+            obs(now - 2 * day, 60), // source 2, kept
+            obs(now - day, 70), // source 0, kept
+        )
+        val result = plan(file, stored, sources = listOf(0, 1, 1, 2, 0))
+        assertEquals(listOf(50, 60, 70), result.samples.map { it.level })
+        assertEquals(listOf(null, 2, 0), result.fileSources)
+        assertEquals(1, result.outcome.duplicates)
+        assertEquals(1, result.outcome.futureDated)
+        assertEquals(1, result.outcome.outsideRetention)
+    }
+
+    @Test
+    fun theCapDropsTheOldestRowsOfTheFileWhateverSourceTheyAreFrom() {
+        val stored = recent(cap - 3, 10 * minute, 30_000L, 11)
+        val file = listOf(obs(now - 3 * day, 1), obs(now - 2 * day, 2), obs(now - day, 3), obs(now - 5 * minute, 4))
+        val result = plan(file, stored, sources = listOf(0, 1, 0, 1))
+        // CAPACITY leaves room for two of them: the two newest, and each keeps its source.
+        assertEquals(2, result.outcome.stored)
+        assertEquals(2, result.outcome.overCap)
+        assertEquals(listOf(0, 1), result.fileSources.filterNotNull())
+        assertEquals(listOf(3, 4), result.keptRows.map { it.level })
+    }
+
+    @Test
+    fun oneSourcePerSampleIsRequired() {
+        var refused = false
+        try {
+            plan(listOf(obs(now - day, 1)), sources = listOf(0, 0))
+        } catch (e: IllegalArgumentException) {
+            refused = true
+        }
+        assertTrue(refused)
     }
 }

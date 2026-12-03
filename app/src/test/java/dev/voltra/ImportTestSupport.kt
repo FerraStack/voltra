@@ -37,7 +37,7 @@ internal fun SettingsScreenForTest(state: VoltraUiState, retentionDays: Int = 30
     )
 }
 
-/** A preview with every line of both import dialogs non-empty; times are fixed so the dates are the same every run. */
+/** A preview with every line of the import dialog non-empty; times are fixed so the dates are the same every run. */
 internal fun sampleImportPreview(now: Long, legacy: Boolean = false): ImportPreview {
     val day = HistoryStore.DAY_MS
     fun obs(time: Long, level: Int) = Observation(

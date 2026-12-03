@@ -21,7 +21,6 @@ import dev.voltra.ChargeAlert
 import dev.voltra.CsvExport
 import dev.voltra.HistoryBackup
 import dev.voltra.ImportException
-import dev.voltra.ImportMode
 import dev.voltra.ImportPreview
 import dev.voltra.ImportRefusal
 import dev.voltra.ProviderRead
@@ -88,7 +87,6 @@ data class VoltraUiState(
     /** A picked file is being read and checked. This does not touch the history, so it never blocks sampling. */
     val importReading: Boolean = false,
     val importPreview: ImportPreview? = null,
-    val confirmReplaceDialog: Boolean = false,
 ) {
     /** True while a history-changing operation runs; sampling snapshots and other history edits wait. Reading a file is not one. */
     val historyBusy: Boolean get() = retentionBusy || importBusy
@@ -568,27 +566,19 @@ class VoltraViewModel internal constructor(
 
     fun dismissImport() {
         pendingImport = null
-        _uiState.update { it.copy(importPreview = null, confirmReplaceDialog = false) }
+        _uiState.update { it.copy(importPreview = null) }
     }
 
-    fun requestReplaceImport() {
-        _uiState.update { it.copy(confirmReplaceDialog = true) }
-    }
-
-    fun dismissReplaceConfirmation() {
-        _uiState.update { it.copy(confirmReplaceDialog = false) }
-    }
-
-    fun confirmImport(mode: ImportMode) {
+    fun confirmImport() {
         val contents = pendingImport ?: return
-        val shown = _uiState.value.importPreview?.let { if (mode == ImportMode.REPLACE) it.replace else it.merge } ?: return
+        val shown = _uiState.value.importPreview?.merge ?: return
         if (_uiState.value.importBusy) return
         pendingImport = null
-        _uiState.update { it.copy(importPreview = null, confirmReplaceDialog = false, importBusy = true) }
+        _uiState.update { it.copy(importPreview = null, importBusy = true) }
         snapshotRevision.incrementAndGet()
         viewModelScope.launch {
             val imported = withContext(Dispatchers.IO) {
-                runCatching { repository.importHistory(contents, mode, expected = shown, now = clock()) }
+                runCatching { repository.importHistory(contents, expected = shown, now = clock()) }
             }
             val result = imported.getOrNull()
             if (result == null) {
@@ -606,8 +596,6 @@ class VoltraViewModel internal constructor(
                     app.getString(
                         when (refusal) {
                             ImportRefusal.PLAN_CHANGED -> R.string.msg_import_changed
-                            ImportRefusal.NOTHING_TO_RESTORE -> R.string.msg_import_nothing
-                            ImportRefusal.REPLACE_NOT_ALLOWED -> R.string.msg_import_replace_not_allowed
                             null -> R.string.msg_import_failed
                         },
                     ),
@@ -630,7 +618,7 @@ class VoltraViewModel internal constructor(
                     importBusy = false,
                 )
             }
-            _snackbarMessages.tryEmit(importSummaryText(app, mode, result))
+            _snackbarMessages.tryEmit(importSummaryText(app, result))
             // If that read failed, try again, still read-only: an ordinary refresh would record a reading at the time
             // of this confirmation and could move the history away from the dates the summary promised.
             if (snapshot == null) refresh(record = false)

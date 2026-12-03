@@ -3,7 +3,6 @@ package dev.voltra.ui
 import android.content.Context
 import dev.voltra.BackupError
 import dev.voltra.BackupException
-import dev.voltra.ImportMode
 import dev.voltra.ImportOutcome
 import dev.voltra.R
 
@@ -12,11 +11,8 @@ import dev.voltra.R
  * rendered evidence) use exactly the strings the app shows, and so a new [BackupError] cannot be added without the
  * `when` below naming its message.
  */
-internal fun importSummaryText(context: Context, mode: ImportMode, result: ImportOutcome): String {
-    val message = when (mode) {
-        ImportMode.MERGE -> context.getString(R.string.msg_import_merged, result.stored, result.duplicates)
-        ImportMode.REPLACE -> context.getString(R.string.msg_import_replaced, result.totalAfter)
-    }
+internal fun importSummaryText(context: Context, result: ImportOutcome): String {
+    val message = context.getString(R.string.msg_import_merged, result.stored, result.duplicates)
     return if (result.notKept > 0) {
         message + " " + context.getString(R.string.msg_import_pruned, result.notKept)
     } else {

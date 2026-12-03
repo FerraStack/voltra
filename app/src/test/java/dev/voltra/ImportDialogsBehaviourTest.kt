@@ -45,12 +45,12 @@ import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * How the import dialogs react to the system's ways of leaving a dialog. A dialog is modal: the Back action, the Back
+ * How the import dialog reacts to the system's ways of leaving a dialog. A dialog is modal: the Back action, the Back
  * key (dispatched to the dialog window as real key events) and a tap outside it (a real touch event outside the
- * window) mean "not now" (the summary closes; the Replace confirmation returns to the summary), and none of them can
- * ever confirm a Merge or a Replace. Only an activation of the Merge or Replace button does, once.
+ * window) mean "not now" (the summary closes), and none of them can ever confirm the Merge. Only an activation of the
+ * Merge button does, once.
  *
- * Behind the dialogs sits a real, clickable target (a button that counts its clicks, as the screen under the dialogs
+ * Behind the dialog sits a real, clickable target (a button that counts its clicks, as the screen under the dialogs
  * would have), and every test ends by checking that no way out of the dialog reached it. The dialog window is also
  * checked to be touch-modal (not `FLAG_NOT_TOUCH_MODAL`), which is the window flag that makes the system keep every
  * touch outside the dialog away from the window behind it; a control test shows the target does react once the dialog
@@ -70,7 +70,6 @@ class ImportDialogsBehaviourTest {
     private var previousLocale: Locale? = null
     private var previousZone: TimeZone? = null
     private val calls = java.util.Collections.synchronizedList(ArrayList<String>())
-    private var showReplace by mutableStateOf(false)
     private var showImport by mutableStateOf(true)
     private val backgroundClicks = AtomicInteger()
 
@@ -81,7 +80,6 @@ class ImportDialogsBehaviourTest {
         Locale.setDefault(Locale.ENGLISH)
         TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
         calls.clear()
-        showReplace = false
         showImport = true
         backgroundClicks.set(0)
         val preview = sampleImportPreview(1_796_000_000_000L)
@@ -95,11 +93,8 @@ class ImportDialogsBehaviourTest {
                     if (showImport) {
                         ImportDialogs(
                             preview = preview,
-                            confirmReplace = showReplace,
                             onDismissImport = { calls.add("dismiss-import") },
-                            onDismissReplace = { calls.add("dismiss-replace"); showReplace = false },
-                            onRequestReplace = { calls.add("request-replace"); showReplace = true },
-                            onConfirm = { calls.add("confirm-$it") },
+                            onConfirm = { calls.add("confirm-merge") },
                         )
                     }
                 }
@@ -181,45 +176,21 @@ class ImportDialogsBehaviourTest {
     }
 
     @Test
-    fun activatingMergeConfirmsAMergeOnceAndReplaceEllipsisOnlyAsksForTheConfirmation() {
+    fun activatingMergeConfirmsTheMergeOnceAndTheDialogOffersNothingElse() {
+        composeRule.onNodeWithText(text(R.string.dialog_import_title)).assertIsDisplayed()
         activate(text(R.string.action_merge))
-        assertEquals(listOf("confirm-MERGE"), calls.toList())
-        calls.clear()
-        activate(text(R.string.action_replace_ellipsis))
-        // Replace… asks for the separate confirmation; it does not replace anything.
-        assertEquals(listOf("request-replace"), calls.toList())
-        composeRule.onNodeWithText(text(R.string.dialog_replace_title)).assertIsDisplayed()
+        assertEquals(listOf("confirm-merge"), calls.toList())
+        // The summary has two actions, Merge and Cancel: nothing in it offers or mentions another import mode.
+        for (id in listOf(R.string.action_merge, R.string.action_cancel)) {
+            composeRule.onNodeWithText(text(id)).assertIsDisplayed()
+        }
+        composeRule.onNodeWithText("Replace", substring = true, ignoreCase = true).assertDoesNotExist()
     }
 
     @Test
-    fun theReplaceConfirmationReturnsToTheSummaryOnBackAndOnATapOutsideNeverConfirming() {
-        showReplace = true
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText(text(R.string.dialog_replace_title)).assertIsDisplayed()
-        back()
-        assertEquals(listOf("dismiss-replace"), calls.toList())
-        composeRule.onNodeWithText(text(R.string.dialog_import_title)).assertIsDisplayed()
-        composeRule.onNodeWithText(text(R.string.dialog_replace_title)).assertDoesNotExist()
-
-        calls.clear()
-        showReplace = true
-        composeRule.waitForIdle()
-        tapOutside()
-        assertEquals(listOf("dismiss-replace"), calls.toList())
-        composeRule.onNodeWithText(text(R.string.dialog_import_title)).assertIsDisplayed()
-    }
-
-    @Test
-    fun onlyAnActivationOfReplaceInTheConfirmationReplaces() {
-        showReplace = true
-        composeRule.waitForIdle()
+    fun cancelClosesTheSummaryAndConfirmsNothing() {
         activate(text(R.string.action_cancel))
-        assertEquals(listOf("dismiss-replace"), calls.toList())
-        calls.clear()
-        showReplace = true
-        composeRule.waitForIdle()
-        activate(text(R.string.action_replace))
-        assertEquals(listOf("confirm-REPLACE"), calls.toList())
+        assertEquals(listOf("dismiss-import"), calls.toList())
     }
 
     @Test

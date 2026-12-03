@@ -274,10 +274,7 @@ fun VoltraApp(
     state.importPreview?.let { preview ->
         ImportDialogs(
             preview = preview,
-            confirmReplace = state.confirmReplaceDialog,
             onDismissImport = viewModel::dismissImport,
-            onDismissReplace = viewModel::dismissReplaceConfirmation,
-            onRequestReplace = viewModel::requestReplaceImport,
             onConfirm = viewModel::confirmImport,
         )
     }

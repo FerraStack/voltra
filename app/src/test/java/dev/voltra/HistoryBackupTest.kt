@@ -125,6 +125,110 @@ class HistoryBackupTest {
         assertEquals(7, read.retentionDays)
     }
 
+    // --- sources: which phone each reading comes from ----------------------------------------------------------
+
+    @Test
+    fun sourcesAreWrittenAfterTheSampleCountRenumberedAndReadBackLabelForLabel() {
+        val text = encode(contents().copy(sources = listOf(7, 7, 3)))
+        val lines = text.trimEnd('\n').split('\n')
+        assertEquals("#sample_count=3", lines[6])
+        assertEquals("labels are renumbered by first appearance", "#source_runs=0:2,1:1", lines[7])
+        assertEquals(CsvExport.HEADER, lines[8])
+        val read = HistoryBackup.read(StringReader(text))
+        assertEquals(samples, read.samples)
+        assertEquals(listOf(0, 0, 1), read.sources)
+        // The line is part of the checksummed text: changing it is caught.
+        assertRefused(BackupError.CHECKSUM_MISMATCH, text.replace("#source_runs=0:2,1:1", "#source_runs=0:1,1:2"))
+    }
+
+    @Test
+    fun aSourceThatReturnsKeepsItsLabel() {
+        val read = HistoryBackup.read(StringReader(encode(contents().copy(sources = listOf(5, 9, 5)))))
+        assertEquals(listOf(0, 1, 0), read.sources)
+        assertEquals(samples, read.samples)
+    }
+
+    @Test
+    fun aBackupWithoutSourceLinesReadsWithNoSources() {
+        // What every writer before the source lines existed produced, and what a legacy CSV is.
+        assertNull(HistoryBackup.read(StringReader(encode())).sources)
+        assertNull(HistoryBackup.read(StringReader(CsvExport.HEADER + "\n" + CsvExport.formatRow(samples[0]) + "\n")).sources)
+    }
+
+    @Test
+    fun aHistoryThatSwitchesSourceOnEveryRowRoundTripsAtTheCapWithoutHittingTheHeaderLineLimit() {
+        val rows = (0 until HistoryStore.MAX_SAMPLES).map { sample(it, level = it % 101) }
+        val sources = rows.indices.map { it % 2 }
+        val text = encode(contents(rows, retention = 7).copy(sources = sources))
+        val runLines = text.lineSequence().filter { it.startsWith("#source_runs=") }.toList()
+        assertTrue("the runs need many lines, far more than the 32 header lines allowed", runLines.size > HistoryBackup.MAX_HEADER_LINES)
+        assertTrue("every line fits the reader's line limit", runLines.all { it.length <= HistoryBackup.MAX_LINE_CHARS })
+        val read = HistoryBackup.read(StringReader(text))
+        assertEquals(rows, read.samples)
+        assertEquals(sources, read.sources)
+    }
+
+    @Test
+    fun sourceLinesCanBeSplitAnywhereBetweenRuns() {
+        val lines = header.toMutableList().also { it[4] = "#sample_count=3" }
+        lines.add(5, "#source_runs=0:1")
+        lines.add(6, "#source_runs=1:1,0:1")
+        val text = sealed(lines + listOf("1700000000000,80,true,false,,,,,,", "1700000300000,79,true,false,,,,,,", "1700000600000,78,true,false,,,,,,"))
+        assertEquals(listOf(0, 1, 0), HistoryBackup.read(StringReader(text)).sources)
+    }
+
+    @Test
+    fun malformedSourceLinesAreRefusedAsInvalidHeaders() {
+        val row = "1700000000000,80,true,false,,,,,,"
+        fun with(vararg sourceLines: String) = sealed(header.toMutableList().also { it.addAll(5, sourceLines.toList()) } + row)
+        // One sample is declared; none of these describe exactly one sample with labels in order of first use.
+        for (bad in listOf(
+            "#source_runs=0:2", // covers two samples
+            "#source_runs=0:0", // an empty run
+            "#source_runs=1:1", // the first label is 0
+            "#source_runs=-1:1",
+            "#source_runs=a:1",
+            "#source_runs=0:x",
+            "#source_runs=0",
+            "#source_runs=0:1:1",
+            "#source_runs=",
+            "#source_runs=0:1,",
+        )) {
+            assertRefused(BackupError.INVALID_HEADER, with(bad))
+        }
+        assertRefused(BackupError.INVALID_HEADER, with("#source_runs=0:1", "#source_runs=0:1")) // two lines cover two samples
+        assertRefused(BackupError.INVALID_HEADER, with("#source_runs=0:1,2:1")) // label 2 skips label 1
+        assertRefused(BackupError.INVALID_HEADER, with("#source_runs=0:1", "#source_runs=5:1")) // label 5 skips labels 1 to 4
+        // A well-formed line for the one declared sample is accepted.
+        assertEquals(listOf(0), HistoryBackup.read(StringReader(with("#source_runs=0:1"))).sources)
+    }
+
+    @Test
+    fun sourceLinesAreBoundedByTheSampleLimitNotByTheHeaderLineLimit() {
+        val row = "1700000000000,80,true,false,,,,,,"
+        val tooMany = header.toMutableList().also { it.add(5, "#source_runs=0:${HistoryStore.MAX_SAMPLES + 1}") }
+        assertRefused(BackupError.TOO_LARGE, sealed(tooMany + row))
+        // More runs than the history can hold rows: refused while reading the header, before any row is looked at.
+        val manyRuns = header.toMutableList()
+        repeat(HistoryStore.MAX_SAMPLES / 50 + 1) { line ->
+            manyRuns.add(5 + line, "#source_runs=" + (0 until 50).joinToString(",") { "${if (line == 0) it else 0}:1" })
+        }
+        assertRefused(BackupError.TOO_LARGE, sealed(manyRuns + row))
+    }
+
+    @Test
+    fun writingMoreOrFewerSourcesThanSamplesIsRefusedBeforeAnythingIsWritten() {
+        for (wrong in listOf(listOf(0, 0), listOf(0, 0, 0, 0))) {
+            val out = StringWriter()
+            try {
+                HistoryBackup.write(out, contents().copy(sources = wrong))
+                fail("Expected the export to be refused")
+            } catch (e: IllegalArgumentException) {
+                assertEquals("", out.toString())
+            }
+        }
+    }
+
     @Test
     fun acceptsWindowsLineEndingsAndLeadingByteOrderMark() {
         val crlf = "﻿" + encode().replace("\n", "\r\n")
@@ -379,7 +483,7 @@ class HistoryBackupTest {
     }
 
     @Test
-    fun emptyBackupIsRefusedBecauseReplacingWithNothingWouldOnlyEraseHistory() {
+    fun emptyBackupIsRefusedBecauseThereIsNothingToRestore() {
         val lines = header.toMutableList().also { it[4] = "#sample_count=0" }
         assertRefused(BackupError.EMPTY, sealed(lines))
         assertRefused(BackupError.EMPTY, CsvExport.HEADER + "\n")
@@ -450,29 +554,24 @@ class HistoryBackupTest {
         assertEquals(base + 10 * 60_000L, preview.lastMs)
         assertEquals(2, preview.merge.stored)
         assertEquals(1, preview.merge.duplicates)
-        assertEquals(3, preview.existingCount)
+        assertEquals(90, preview.merge.retentionDays)
         assertEquals(90, preview.backupRetentionDays)
         assertEquals(1, preview.formatVersion)
-        assertEquals(90, preview.replace?.retentionDays)
-        assertEquals(3, preview.replace?.stored)
-        // A legacy CSV carries no retention and cannot be used to replace history.
+        // A legacy CSV carries no retention: the merge keeps the device's own setting.
         val legacy = HistoryBackup.preview(c.copy(formatVersion = 0, retentionDays = null), existing, 30, now)
-        assertNull(legacy.replace)
+        assertEquals(30, legacy.merge.retentionDays)
+        assertEquals(2, legacy.merge.stored)
     }
 
     @Test
-    fun previewListsTheKeptDateRangesOfEachModeNotOnlyTheFilesRange() {
+    fun previewListsTheDateRangesTheMergeAddsAndTheHistoryThenCovers() {
         val now = base + 3_600_000L
         val existing = listOf(samples[1], sample(-20), sample(-30))
         val preview = HistoryBackup.preview(contents(), existing, currentRetentionDays = 30, now = now)
-        assertEquals(TimeRange(base - 30 * 60_000L, base + 5 * 60_000L), preview.existingRange)
-        // Merge adds the two rows that are not already stored; afterwards the history covers old and new rows.
+        // The merge adds the two rows that are not already stored; afterwards the history covers old and new rows.
         assertEquals(TimeRange(base, base + 10 * 60_000L), preview.mergeKeptRange)
         assertEquals(TimeRange(base - 30 * 60_000L, base + 10 * 60_000L), preview.mergeResultRange)
-        assertEquals(TimeRange(base, base + 10 * 60_000L), preview.replaceKeptRange)
-        // A legacy CSV cannot replace, so it has no Replace range.
         val legacy = HistoryBackup.preview(contents().copy(formatVersion = 0, retentionDays = null), existing, 30, now)
-        assertNull(legacy.replaceKeptRange)
         assertEquals(TimeRange(base, base + 10 * 60_000L), legacy.mergeKeptRange)
     }
 
@@ -485,8 +584,7 @@ class HistoryBackupTest {
         assertEquals(old.time, preview.firstMs)
         assertEquals(rows.last().time, preview.lastMs)
         assertEquals(TimeRange(base, base), preview.mergeKeptRange)
-        assertEquals(TimeRange(base, base), preview.replaceKeptRange)
-        assertNull(preview.existingRange)
+        assertEquals(TimeRange(base, base), preview.mergeResultRange)
     }
 
     // --- the end of the file is judged by the bytes, not by when a provider delivers them ----------------------
