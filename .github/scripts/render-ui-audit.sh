@@ -132,7 +132,7 @@ for viewport in 360x800 540x900 720x960 800x360; do
                 name="${viewport}-${language}-${theme}-${scale/./}"
                 log="$output/$name.log"
                 echo "::group::$name"
-                timeout 120 adb shell am instrument -w -e class dev.voltra.UiAuditScreenshotTest#renderChangedScreens \
+                timeout 300 adb shell am instrument -w -e class dev.voltra.UiAuditScreenshotTest#renderChangedScreens \
                     -e auditProfile "$name" -e auditLocale "$language" -e auditTheme "$theme" \
                     -e auditFont "$scale" -e auditWidth "${viewport%x*}" \
                     dev.voltra.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"

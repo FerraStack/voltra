@@ -1,6 +1,7 @@
 package dev.voltra
 
 import android.accessibilityservice.AccessibilityService
+import android.app.Instrumentation
 import android.app.UiAutomation
 import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetHostView
@@ -1292,12 +1293,15 @@ class UiAuditScreenshotTest {
             }?.config?.getOrNull(SemanticsProperties.StateDescription)
         }
         var reported: String? = null
+        val actedAt = SystemClock.uptimeMillis()
         val settled = runCatching {
             await("", timeoutMs = 15_000L) {
                 reported = semanticsState()
                 reported == after
             }
         }.isSuccess
+        slow("slider '$label' reporting $after after the action", actedAt)
+        if (!settled) runCatching { save("failure-slider", requireNotNull(automation.takeScreenshot())) }
         assertTrue(
             "The slider '$label' reports '$reported' instead of '$after' 15 s after the set-progress action " +
                 "(accepted: $accepted, accessibility tree: '${seekBar()?.stateDescription}', the app state holds " +
@@ -1328,8 +1332,9 @@ class UiAuditScreenshotTest {
         asDescription: Boolean = false,
         exact: Boolean = false,
     ): AccessibilityNodeInfo {
+        val started = SystemClock.uptimeMillis()
         var diagnosis = "no composed text or description holds it"
-        repeat(if (scroll) 12 else 5) {
+        repeat(if (scroll) 12 else 5) { attempt ->
             idle()
             settleScroll()
             val spot = locate(text, asDescription, exact)
@@ -1337,7 +1342,10 @@ class UiAuditScreenshotTest {
                 val area = spot.area
                 if (area == null || (spot.target.top >= area.top && spot.target.bottom <= area.bottom)) {
                     val node = awaitAccessibilityNode(text, asDescription, exact, spot.target)
-                    if (node != null) return node
+                    if (node != null) {
+                        slow("show '$text' (attempt ${attempt + 1})", started)
+                        return node
+                    }
                     diagnosis = "the accessibility tree has no node around ${spot.target.toShortString()}"
                 } else {
                     diagnosis = "${spot.target.toShortString()} lies outside the scroll area ${area.toShortString()}, " +
@@ -1438,8 +1446,21 @@ class UiAuditScreenshotTest {
     }
 
     private fun capture(name: String) {
+        val started = SystemClock.uptimeMillis()
         idle()
         save(name, requireNotNull(automation.takeScreenshot()))
+        slow("capture $name", started)
+    }
+
+    /** Sends a line to the output of `am instrument`, which the script keeps even if the run is cut short. */
+    private fun trace(message: String) {
+        runner.sendStatus(0, Bundle().apply { putString(Instrumentation.REPORT_KEY_STREAMRESULT, "$message\n") })
+    }
+
+    /** Reports a step that took more than a second and a half since [since]. */
+    private fun slow(what: String, since: Long) {
+        val ms = SystemClock.uptimeMillis() - since
+        if (ms > 1_500L) trace("slow: $what took $ms ms")
     }
 
     private fun save(name: String, bitmap: Bitmap) {
