@@ -94,7 +94,9 @@ object ProviderRead {
             }
         }
 
-        private val lock = Any()
+        // A plain monitor (not Kotlin's Any) because [awaitSlots] waits on it and [finishWorker]/[finishCloser] notify it.
+        @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+        private val lock = java.lang.Object()
         private val workers = Slots()
         private val closers = Slots()
 
