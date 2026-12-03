@@ -1261,8 +1261,8 @@ class UiAuditScreenshotTest {
         val node = show(label, scroll = true, asDescription = true)
         assertEquals(label, node.contentDescription.toString())
         // Say what the tree holds for this label if the state is not there: every node with the name.
-        val named = nodes().filter { it.contentDescription?.contains(label) == true }.joinToString("; ") {
-            "${it.className} visible=${it.isVisibleToUser} state=${it.stateDescription} range=${it.rangeInfo} " +
+        val named = nodes().filter { it.isVisibleToUser && Rect.intersects(bounds(it), bounds(node)) && bounds(it).height() < 200 }.joinToString("; ") {
+            "${it.className} desc=${it.contentDescription} state=${it.stateDescription} range=${it.rangeInfo} " +
                 "text=${it.text} ${bounds(it).flattenToString()}"
         }
         assertEquals(
@@ -1295,7 +1295,7 @@ class UiAuditScreenshotTest {
         }.flatMap { node -> listOf(node) + generateSequence(node.parent) { it.parent }.take(3).toList() }
             .distinctBy { it.id }
             .joinToString(" | ") { node ->
-                "#${node.id} parent=${node.parent?.id} merges=${node.isMergingSemanticsOfDescendants} " +
+                "#${node.id} parent=${node.parent?.id} " +
                     node.config.joinToString(",") { "${it.key.name}=${it.value}".take(70) }
             }
     }
