@@ -126,7 +126,7 @@ class ImportPlan(
  *     only mode that deletes stored rows.
  *  3. Rows from the file older than the retention window are dropped. There is no exemption for old archives: a row
  *     the collector would prune on its next saves is not "restored". The window is measured from [SURVIVAL_MARGIN_MS]
- *     after the import, because the app saves a reading right after every import (and that save prunes by its own
+ *     after the import, because the collector saves a reading soon after every import (and that save prunes by its own
  *     time): a row that would be pruned by it is outside the window now, so a Replace can never report success and
  *     then lose every row it restored. The commit also stores that decision ([ImportPlan.survivalFloorMs]) and the
  *     recorder's first save after the import prunes by it, so a clock that has moved on by then cannot overrule it.

@@ -249,7 +249,9 @@ class HistoryEvictionTest {
                 generateSequence { if (c.moveToNext()) c.getInt(0) else null }.toList()
             }
             assertEquals(listOf(0, 1, 0), marks)
+            assertEquals("only the row a merge marked as imported is not local", listOf(1, 0, 1), localFlags(store))
             assertTrue(indexNames(store).contains("samples_evict"))
+            assertTrue(indexNames(store).contains("samples_local"))
             val leftover = store.readableDatabase.rawQuery(
                 "SELECT COUNT(*) FROM history_settings WHERE key = 'last_recorded_ms'",
                 null,
@@ -276,8 +278,8 @@ class HistoryEvictionTest {
             val eviction = plan("SELECT id FROM samples ORDER BY imported DESC, id ASC LIMIT 3")
             assertTrue(eviction, eviction.contains("samples_evict"))
             assertTrue(eviction, !eviction.contains("TEMP B-TREE"))
-            val latestLocal = plan("SELECT time FROM samples WHERE imported = 0 ORDER BY id DESC LIMIT 1")
-            assertTrue(latestLocal, latestLocal.contains("samples_evict"))
+            val latestLocal = plan("SELECT time FROM samples WHERE local = 1 ORDER BY id DESC LIMIT 1")
+            assertTrue(latestLocal, latestLocal.contains("samples_local"))
             assertTrue(latestLocal, !latestLocal.contains("TEMP B-TREE"))
         }
     }
@@ -368,6 +370,167 @@ class HistoryEvictionTest {
             assertEquals(1, store.importSamples(listOf(edge), ImportMode.MERGE, 30, now).stored)
             store.record(reading(now + 10 * minute, 55))
             assertTrue(edge in store.observations())
+        }
+    }
+
+    private fun localFlags(store: HistoryStore): List<Int> =
+        store.readableDatabase.rawQuery("SELECT local FROM samples ORDER BY id", null).use { c ->
+            generateSequence { if (c.moveToNext()) c.getInt(0) else null }.toList()
+        }
+
+    /** (eviction generation, local flag) of every stored row, in storage order. */
+    private fun origins(store: HistoryStore): List<Pair<Int, Int>> =
+        store.readableDatabase.rawQuery("SELECT imported, local FROM samples ORDER BY id", null).use { c ->
+            generateSequence { if (c.moveToNext()) c.getInt(0) to c.getInt(1) else null }.toList()
+        }
+
+    private fun pendingFloor(store: HistoryStore): Long? =
+        store.readableDatabase.rawQuery("SELECT value FROM history_settings WHERE key = 'import_prune_floor_ms'", null).use { c ->
+            if (c.moveToFirst()) c.getLong(0) else null
+        }
+
+    @Test
+    fun aVersionEightDatabaseGainsTheLocalColumnAndItsIndexAndKeepsItsRows() {
+        val path = context.getDatabasePath(dbName)
+        path.parentFile?.mkdirs()
+        SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
+            db.execSQL(
+                "CREATE TABLE samples (id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, level INTEGER NOT NULL, " +
+                    "plugged INTEGER NOT NULL, charging INTEGER NOT NULL, counter INTEGER, temperature REAL, screen_on INTEGER, " +
+                    "plug_type INTEGER, current_ua INTEGER, voltage_mv INTEGER, imported INTEGER NOT NULL DEFAULT 0)",
+            )
+            db.execSQL("CREATE INDEX samples_time ON samples(time)")
+            db.execSQL("CREATE INDEX samples_evict ON samples(imported DESC, id ASC)")
+            db.execSQL("CREATE TABLE history_settings (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
+            db.execSQL("INSERT INTO history_settings(key, value) VALUES ('retention_days', 90), ('import_prune_floor_ms', ${now - 5 * day})")
+            db.execSQL("INSERT INTO samples(time,level,plugged,charging,imported) VALUES (${now - 4 * day},41,0,0,0)")
+            db.execSQL("INSERT INTO samples(time,level,plugged,charging,imported) VALUES (${now - 3 * day},42,0,0,1)")
+            db.execSQL("INSERT INTO samples(time,level,plugged,charging,imported) VALUES (${now - 2 * day},43,0,0,0)")
+            db.execSQL("INSERT INTO samples(time,level,plugged,charging,imported) VALUES (${now - day},44,0,0,2)")
+            db.version = 8
+        }
+        HistoryStore(context, dbName).use { store ->
+            assertEquals(HistoryStore.DB_VERSION, store.readableDatabase.version)
+            assertEquals(listOf(41, 42, 43, 44), store.observations().map { it.level })
+            assertEquals(90, store.retentionDays())
+            assertEquals("the pending protection survives the upgrade", now - 5 * day, pendingFloor(store))
+            assertEquals(listOf(0 to 1, 1 to 0, 0 to 1, 2 to 0), origins(store))
+            assertTrue(indexNames(store).containsAll(listOf("samples_evict", "samples_local", "samples_time")))
+            assertEquals(listOf(41, 43), store.storedRows().localObservations.map { it.level })
+            // The upgraded store records like a new one, and the new row is local.
+            store.record(reading(now, 60))
+            assertEquals(listOf(0 to 1, 1 to 0, 0 to 1, 2 to 0, 0 to 1), origins(store))
+        }
+    }
+
+    // --- finding: a second import must not cancel what the first one still waits to have protected -----------------
+
+    @Test
+    fun aSecondImportKeepsTheProtectionTheFirstOneStillWaitsForTheNextSaveToHonour() {
+        // Seven-day retention. The first import restores a row on the retention edge; the collector skips its writes
+        // (unchanged readings), so no save happens before the second import, three minutes later, adds another row.
+        // The next save, a minute after that, would prune the first row by its own clock unless the first import's
+        // protection is still there. Every combination of "first import", and of a close and reopen of the database
+        // between the imports and before the save, must keep both rows.
+        val laterNow = now + 3 * minute
+        val firstRow = obs(now - 7 * day + ImportPlanner.SURVIVAL_MARGIN_MS, 61)
+        val secondRow = obs(laterNow - 7 * day + ImportPlanner.SURVIVAL_MARGIN_MS, 62)
+        for (first in ImportMode.values()) {
+            for ((reopenBetween, reopenBeforeSave) in listOf(false to false, true to false, false to true, true to true)) {
+                val label = "first=$first reopenBetween=$reopenBetween reopenBeforeSave=$reopenBeforeSave"
+                context.deleteDatabase(dbName)
+                var store = HistoryStore(context, dbName)
+                try {
+                    store.setRetentionDays(7, now)
+                    store.seed(now - 3 * day to 50)
+                    assertEquals(label, 1, store.importSamples(listOf(firstRow), first, 7, now).stored)
+                    if (reopenBetween) {
+                        store.close()
+                        store = HistoryStore(context, dbName)
+                    }
+                    assertEquals(label, 1, store.importSamples(listOf(secondRow), ImportMode.MERGE, 7, laterNow).stored)
+                    if (reopenBeforeSave) {
+                        store.close()
+                        store = HistoryStore(context, dbName)
+                    }
+                    store.record(reading(laterNow + minute, 55))
+                    assertTrue("$label: the first import's row survives the first save", firstRow in store.observations())
+                    assertTrue("$label: the second import's row survives it too", secondRow in store.observations())
+                    assertEquals(label, null, pendingFloor(store))
+                    // Only the first save is covered: retention applies to every later one as usual.
+                    store.record(reading(laterNow + 11 * minute, 54))
+                    assertTrue("$label: later saves prune by their own clock", firstRow !in store.observations())
+                } finally {
+                    store.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun theProtectionOnlyMovesDownForAMergeAndAReplaceStartsAFreshOne() {
+        val laterNow = now + 3 * minute
+        HistoryStore(context, dbName).use { store ->
+            store.setRetentionDays(7, now)
+            val firstFloor = now + ImportPlanner.SURVIVAL_MARGIN_MS - 7 * day
+            val laterFloor = laterNow + ImportPlanner.SURVIVAL_MARGIN_MS - 7 * day
+            store.importSamples(listOf(obs(firstFloor, 61)), ImportMode.MERGE, 7, now)
+            assertEquals(firstFloor, pendingFloor(store))
+            // A merge whose own floor is later does not raise it...
+            store.importSamples(listOf(obs(laterFloor, 62)), ImportMode.MERGE, 7, laterNow)
+            assertEquals(firstFloor, pendingFloor(store))
+            // ...a merge that stores nothing leaves it alone...
+            assertEquals(0, store.importSamples(listOf(obs(laterFloor, 62)), ImportMode.MERGE, 7, laterNow).stored)
+            assertEquals(firstFloor, pendingFloor(store))
+            // ...and a replace deleted the rows the earlier floor protected, so its floor stands alone.
+            store.importSamples(listOf(obs(laterFloor, 63)), ImportMode.REPLACE, 7, laterNow)
+            assertEquals(laterFloor, pendingFloor(store))
+            // A save consumes it.
+            store.record(reading(laterNow + minute, 55))
+            assertEquals(null, pendingFloor(store))
+        }
+    }
+
+    // --- finding: a Replace must not let the old phone's last row stand in for the new phone's own recorder state ---
+
+    private fun lookingLikeTheNextReading(time: Long) =
+        Observation(time = time, level = 79, plugged = false, charging = false, counter = null, temperature = null, screenOn = true, plugType = 0)
+
+    @Test
+    fun theNewPhonesFirstReadingIsSavedAfterAReplaceWhoseLastRowLooksJustLikeIt() {
+        // The old phone's last sample: 79 % three minutes ago with every compared field equal to what the new phone
+        // reports now. Compared against it, the reading would be "unchanged, under five minutes" and skipped.
+        for (thenMerge in listOf(false, true)) {
+            context.deleteDatabase(dbName)
+            HistoryStore(context, dbName).use { store ->
+                val oldPhone = lookingLikeTheNextReading(now - 3 * minute)
+                assertEquals(1, store.importSamples(listOf(oldPhone), ImportMode.REPLACE, 30, now).stored)
+                if (thenMerge) assertEquals(1, store.importSamples(listOf(obs(now - 2 * day, 70)), ImportMode.MERGE, 30, now).stored)
+                store.record(reading(now, 79))
+                val saved = store.observations()
+                assertEquals("thenMerge=$thenMerge", if (thenMerge) listOf(70, 79, 79) else listOf(79, 79), saved.map { it.level })
+                assertEquals("thenMerge=$thenMerge: the new phone's own reading was recorded", now, saved.last().time)
+                assertEquals(
+                    "thenMerge=$thenMerge: the restored rows are not local, the new reading is",
+                    if (thenMerge) listOf(0, 0, 1) else listOf(0, 1),
+                    localFlags(store),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun originAndEvictionGenerationAreSeparateColumns() {
+        HistoryStore(context, dbName).use { store ->
+            store.importSamples(listOf(obs(now - 5 * day, 61)), ImportMode.REPLACE, 30, now)
+            assertEquals("a replaced row ranks with the device's own rows for eviction but is not local", listOf(0 to 0), origins(store))
+            store.record(reading(now, 60))
+            store.importSamples(listOf(obs(now - 3 * day, 62)), ImportMode.MERGE, 30, now)
+            assertEquals(listOf(0 to 0, 1 to 0, 0 to 1), origins(store))
+            // A second merge numbers its rows after the first and leaves every stored row's origin as it was.
+            store.importSamples(listOf(obs(now - 4 * day, 63)), ImportMode.MERGE, 30, now)
+            assertEquals(listOf(0 to 0, 2 to 0, 1 to 0, 0 to 1), origins(store))
+            assertEquals(listOf(60), store.storedRows().localObservations.map { it.level })
         }
     }
 

@@ -260,7 +260,7 @@ class BatteryRepository internal constructor(
         val design = designCapacity
         if (design !in 500..50000) return null
         if (!capacityCacheValid) {
-            val computed = Sessions.capacity(Sessions.group(history.observations()))
+            val computed = Sessions.capacity(Sessions.group(history.storedRows().localObservations))
             updateCapacityCache(computed)
         }
         return BatteryMath.health(cachedCapacityMah, design)
@@ -273,8 +273,13 @@ class BatteryRepository internal constructor(
         return reading
     }
 
+    /**
+     * Reads the battery now. With [record] false that is all it does: nothing is saved, no alert is evaluated and the
+     * charging bookkeeping is left for the next recorded reading, so a caller that must not change the history (the
+     * refresh after an import, whose summary promised the dates the history would cover) can still show a reading.
+     */
     @Synchronized
-    private fun sampleInternal(): Reading {
+    private fun sampleInternal(record: Boolean = true): Reading {
         val intent = app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
@@ -322,6 +327,8 @@ class BatteryRepository internal constructor(
             plugType = plugged,
         )
 
+        if (!record) return reading
+
         val chargingEnded = lastObservedCharging && !reading.charging
         if (lastObservedCharging != reading.charging) {
             lastObservedCharging = reading.charging
@@ -345,12 +352,18 @@ class BatteryRepository internal constructor(
         return reading
     }
 
+    /**
+     * The current reading and what the history says. Capacity and health are estimates about the battery in this
+     * phone, so they come from the rows this device recorded itself; sessions from an imported file stay in the
+     * history and its charts but never decide them. With [record] false nothing is written (see [sampleInternal]).
+     */
     @Synchronized
-    fun snapshot(): BatterySnapshot {
-        val reading = sampleInternal()
-        val observations = history.observations()
+    fun snapshot(record: Boolean = true): BatterySnapshot {
+        val reading = sampleInternal(record)
+        val stored = history.storedRows()
+        val observations = stored.observations
         val sessions = Sessions.group(observations)
-        val capacity = Sessions.capacity(sessions)
+        val capacity = Sessions.capacity(Sessions.group(stored.localObservations))
         updateCapacityCache(capacity)
         val health = BatteryMath.health(capacity, designCapacity)
         BatteryWidget.update(app, reading) { health }

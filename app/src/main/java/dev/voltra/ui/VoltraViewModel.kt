@@ -22,7 +22,6 @@ import dev.voltra.CsvExport
 import dev.voltra.HistoryBackup
 import dev.voltra.ImportException
 import dev.voltra.ImportMode
-import dev.voltra.ImportOutcome
 import dev.voltra.ImportPreview
 import dev.voltra.ImportRefusal
 import dev.voltra.ProviderRead
@@ -529,7 +528,7 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
                 throw e
             } catch (e: Exception) {
                 pendingImport = null
-                _snackbarMessages.tryEmit(app.getString(R.string.msg_import_refused, importErrorText(e)))
+                _snackbarMessages.tryEmit(importRefusedText(app, e))
             } finally {
                 _uiState.update { it.copy(importReading = false) }
             }
@@ -589,7 +588,9 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 return@launch
             }
-            val snapshot = withContext(Dispatchers.IO) { runCatching { repository.snapshot() }.getOrNull() }
+            // Read-only: a reading recorded here, at whatever time the confirmation happened, could move the history
+            // away from the date range the summary promised (a merge confirmed just after midnight).
+            val snapshot = withContext(Dispatchers.IO) { runCatching { repository.snapshot(record = false) }.getOrNull() }
             snapshotRevision.incrementAndGet()
             _uiState.update { state ->
                 state.copy(
@@ -603,41 +604,8 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
                     importBusy = false,
                 )
             }
-            _snackbarMessages.tryEmit(importSummary(mode, result))
+            _snackbarMessages.tryEmit(importSummaryText(app, mode, result))
             if (snapshot == null) refresh()
-        }
-    }
-
-    private fun importSummary(mode: ImportMode, result: ImportOutcome): String {
-        val message = when (mode) {
-            ImportMode.MERGE -> app.getString(R.string.msg_import_merged, result.stored, result.duplicates)
-            ImportMode.REPLACE -> app.getString(R.string.msg_import_replaced, result.totalAfter)
-        }
-        return if (result.notKept > 0) {
-            message + " " + app.getString(R.string.msg_import_pruned, result.notKept)
-        } else {
-            message
-        }
-    }
-
-    private fun importErrorText(error: Throwable): String {
-        val backup = error as? BackupException
-        return when (backup?.error) {
-            BackupError.NOT_A_BACKUP -> app.getString(R.string.err_import_not_backup)
-            BackupError.NEWER_FORMAT, BackupError.NEWER_SCHEMA -> app.getString(R.string.err_import_newer)
-            BackupError.UNSUPPORTED_SCHEMA -> app.getString(R.string.err_import_old)
-            BackupError.TRUNCATED -> app.getString(R.string.err_import_truncated)
-            BackupError.INVALID_HEADER,
-            BackupError.COUNT_MISMATCH,
-            BackupError.CHECKSUM_MISMATCH,
-            BackupError.TRAILING_DATA,
-            -> app.getString(R.string.err_import_corrupt)
-            BackupError.INVALID_ROW -> app.getString(R.string.err_import_row, backup?.line ?: 0)
-            BackupError.TOO_LARGE -> app.getString(R.string.err_import_too_large)
-            BackupError.EMPTY -> app.getString(R.string.err_import_empty)
-            BackupError.TIMED_OUT -> app.getString(R.string.err_import_stalled)
-            BackupError.READER_BUSY -> app.getString(R.string.err_import_reader_busy)
-            BackupError.UNREADABLE, null -> app.getString(R.string.err_import_unreadable)
         }
     }
 }

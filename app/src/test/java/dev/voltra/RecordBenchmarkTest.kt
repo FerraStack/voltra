@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -19,8 +20,9 @@ import org.robolectric.annotation.Config
  *
  *  - `save-at-cap`: every call stores a reading (its level changes) into a full table, so each one prunes by time and
  *    evicts one row over the cap: the worst case of the recorder's hot path;
- *  - `skip`: every call is a reading the recorder decides not to store (same level a second later): the cost of the
- *    "last row" lookup alone;
+ *  - `skip`: every call is a reading the recorder decides not to store (same level half a second later, so the whole
+ *    run stays under the five-minute save threshold and the last row id never changes): the cost of the "last row"
+ *    lookup alone;
  *  - `save-at-cap-after-merges` (only where the table has the `imported` column): half the rows are marked as rows
  *    merges added, as after a few imports.
  */
@@ -83,11 +85,17 @@ class RecordBenchmarkTest {
         }
     }
 
-    private fun hasImportedColumn(store: HistoryStore): Boolean =
+    private fun hasColumn(store: HistoryStore, column: String): Boolean =
         store.readableDatabase.rawQuery("PRAGMA table_info(samples)", null).use { c ->
             var found = false
-            while (c.moveToNext()) if (c.getString(c.getColumnIndexOrThrow("name")) == "imported") found = true
+            while (c.moveToNext()) if (c.getString(c.getColumnIndexOrThrow("name")) == column) found = true
             found
+        }
+
+    private fun lastId(store: HistoryStore): Long =
+        store.readableDatabase.rawQuery("SELECT MAX(id) FROM samples", null).use {
+            it.moveToFirst()
+            it.getLong(0)
         }
 
     private fun count(store: HistoryStore): Long =
@@ -133,16 +141,22 @@ class RecordBenchmarkTest {
             HistoryStore(context, dbName).use { store ->
                 fill(store)
                 store.record(reading(last + 10 * minute, 50))
-                val skips = (1..WARMUP + CALLS).map { reading(last + 10 * minute + it * 1_000L, 50) }
+                val idBefore = lastId(store)
+                // Half a second apart: the whole run spans well under the recorder's five-minute save threshold, so no
+                // call (warm-up or timed) may store anything.
+                val skips = (1..WARMUP + CALLS).map { reading(last + 10 * minute + it * SKIP_STEP_MS, 50) }
+                assertTrue("the fixture stays under the save threshold", (WARMUP + CALLS) * SKIP_STEP_MS < 5 * minute)
                 report("skip", repeat, timeCalls(store, skips))
+                assertEquals("no skipped reading was saved", idBefore, lastId(store))
                 assertEquals(HistoryStore.MAX_SAMPLES.toLong(), count(store))
             }
 
             context.deleteDatabase(dbName)
             HistoryStore(context, dbName).use { store ->
                 fill(store)
-                if (hasImportedColumn(store)) {
-                    store.writableDatabase.execSQL("UPDATE samples SET imported = 1 + (id % 3) WHERE id % 2 = 0")
+                if (hasColumn(store, "imported")) {
+                    val origin = if (hasColumn(store, "local")) ", local = 0" else ""
+                    store.writableDatabase.execSQL("UPDATE samples SET imported = 1 + (id % 3)$origin WHERE id % 2 = 0")
                     val saves = (1..WARMUP + CALLS).map { reading(last + it * 10 * minute, 50 + it % 2) }
                     report("save-at-cap-after-merges", repeat, timeCalls(store, saves))
                     assertEquals(HistoryStore.MAX_SAMPLES.toLong(), count(store))
@@ -155,5 +169,6 @@ class RecordBenchmarkTest {
         const val REPEATS = 5
         const val WARMUP = 20
         const val CALLS = 300
+        const val SKIP_STEP_MS = 500L
     }
 }

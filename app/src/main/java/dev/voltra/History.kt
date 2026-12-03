@@ -205,6 +205,17 @@ object Sessions {
     }
 }
 
+/** The stored rows in insertion order, with whether this device recorded each itself (rather than a file adding it). */
+class StoredRows(val observations: List<Observation>, private val local: List<Boolean>) {
+    init {
+        require(observations.size == local.size)
+    }
+
+    /** Only the rows this device recorded: what estimates about the device in hand may be computed from. */
+    val localObservations: List<Observation>
+        get() = observations.filterIndexed { index, _ -> local[index] }
+}
+
 class HistoryStore(
     context: Context,
     name: String = DEFAULT_DB_NAME,
@@ -250,10 +261,12 @@ class HistoryStore(
                 "plug_type INTEGER, " +
                 "current_ua INTEGER, " +
                 "voltage_mv INTEGER, " +
-                "imported INTEGER NOT NULL DEFAULT 0)",
+                "imported INTEGER NOT NULL DEFAULT 0, " +
+                "local INTEGER NOT NULL DEFAULT 1)",
         )
         db.execSQL("CREATE INDEX samples_time ON samples(time)")
         db.execSQL(EVICTION_INDEX_SQL)
+        db.execSQL(LOCAL_INDEX_SQL)
         db.execSQL("CREATE TABLE history_settings (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
     }
 
@@ -279,12 +292,19 @@ class HistoryStore(
             if (oldVersion < 7) {
                 db.execSQL("ALTER TABLE samples ADD COLUMN imported INTEGER NOT NULL DEFAULT 0")
             }
+            if (oldVersion < 9) {
+                // 9: where a row came from is its own column, apart from the eviction generation `imported`. Every
+                // row an earlier version marked as imported (generation above 0) came from a file, so it is not local.
+                db.execSQL("ALTER TABLE samples ADD COLUMN local INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("UPDATE samples SET local = 0 WHERE imported > 0")
+            }
         }
-        // 8: the eviction and "last locally recorded row" lookups are served by an index, and the version-7 marker of
-        // the recorder's last save is gone (the recorder now compares against the last locally recorded row itself).
+        // 8: the eviction lookup is served by an index, and the version-7 marker of the recorder's last save is gone
+        // (the recorder compares against the last locally recorded row itself, which the version-9 index serves).
         // Rows and their `imported` values are untouched: a version-7 row marked 1 is simply generation 1.
         db.execSQL("DROP INDEX IF EXISTS samples_evict")
         db.execSQL(EVICTION_INDEX_SQL)
+        db.execSQL("CREATE INDEX IF NOT EXISTS samples_local ON samples(local, id)")
         db.delete("history_settings", "key = ?", arrayOf("last_recorded_ms"))
     }
 
@@ -308,6 +328,16 @@ class HistoryStore(
         db.rawQuery("SELECT value FROM history_settings WHERE key = '$KEY_PRUNE_FLOOR'", null).use { cursor ->
             if (cursor.moveToFirst()) cursor.getLong(0) else null
         }
+
+    /**
+     * Records the retention decision of an import that just wrote its rows. A merge adds to what is stored, so rows an
+     * earlier import (not yet followed by a save) promised to keep are still there and stay protected: the floor only
+     * moves down. A replace deletes every stored row, including those, so its floor stands alone.
+     */
+    private fun protectUntilNextSave(db: SQLiteDatabase, mode: ImportMode, floor: Long) {
+        val pending = if (mode == ImportMode.MERGE) pruneFloorMs(db) else null
+        setPruneFloorMs(db, if (pending != null) minOf(pending, floor) else floor)
+    }
 
     private fun setPruneFloorMs(db: SQLiteDatabase, time: Long) {
         val values = ContentValues().apply {
@@ -347,11 +377,13 @@ class HistoryStore(
         onRecordAttempt?.invoke()
         db.beginTransaction()
         try {
-            // Decisions compare against the last row this device recorded itself (generation 0), never against a row
-            // an import added: an imported sample must not hide a real transition or a clock jump from the recorder.
+            // Decisions compare against the last row this device recorded itself, never against a row an import added
+            // (a merge, or a replace that restored the old phone's history): an imported sample must not hide a real
+            // transition or a clock jump from the recorder. Where a row came from is the `local` column; the eviction
+            // generation `imported` is a different question.
             val latest = db.rawQuery(
                 "SELECT time, level, plugged, charging, screen_on, plug_type, temperature FROM samples " +
-                    "WHERE imported = 0 ORDER BY id DESC LIMIT 1",
+                    "WHERE local = 1 ORDER BY id DESC LIMIT 1",
                 null,
             ).use { c ->
                 if (c.moveToFirst()) {
@@ -410,10 +442,10 @@ class HistoryStore(
                     db.delete("samples", "time < ?", arrayOf((if (floor != null) minOf(cutoff, floor) else cutoff).toString()))
                 }
                 // Over the cap, the newest import generation goes first (oldest row first within it): rows the device
-                // recorded itself are generation 0 and go last, and rows an earlier merge added go after the rows the
-                // current merge added. So no merge can push a row that was already stored out earlier than it would
-                // have gone without that merge. Both lookups are served by [EVICTION_INDEX_SQL]: with nothing imported
-                // this is the base behaviour (lowest id first) at the cost of one index probe.
+                // recorded itself, and rows a replace restored, are generation 0 and go last, and rows an earlier merge
+                // added go after the rows the current merge added. So no merge can push a row that was already stored
+                // out earlier than it would have gone without that merge. The lookup is served by [EVICTION_INDEX_SQL]:
+                // with nothing imported this is the base behaviour (lowest id first) at the cost of one index probe.
                 val excess = DatabaseUtils.queryNumEntries(db, "samples") - MAX_SAMPLES
                 if (excess > 0) {
                     db.execSQL(
@@ -428,24 +460,30 @@ class HistoryStore(
         }
     }
 
-    fun observations(): List<Observation> = readObservations(readableDatabase)
+    fun observations(): List<Observation> = readRows(readableDatabase).observations
 
-    private fun readObservations(db: SQLiteDatabase): List<Observation> = readRows(db).first
+    /** The stored rows and, for each, whether this device recorded it itself (see [StoredRows.localObservations]). */
+    fun storedRows(): StoredRows = readRows(readableDatabase).let { StoredRows(it.observations, it.local) }
+
+    private class RowSet(val observations: List<Observation>, val generations: List<Int>, val local: List<Boolean>)
 
     /**
-     * The stored rows in insertion order, and for each the import generation that added it: 0 for a row the device
-     * recorded (or a Replace stored), n for a row the n-th Merge since then added (see [record]'s cap eviction).
+     * The stored rows in insertion order. For each: the eviction generation that added it (0 for a row the device
+     * recorded or a Replace restored, n for a row the n-th Merge since then added; see [record]'s cap eviction), and
+     * whether this device recorded it itself.
      */
-    private fun readRows(db: SQLiteDatabase): Pair<List<Observation>, List<Int>> {
+    private fun readRows(db: SQLiteDatabase): RowSet {
         val result = mutableListOf<Observation>()
         val imported = mutableListOf<Int>()
+        val local = mutableListOf<Boolean>()
         db.rawQuery(
-            "SELECT time,level,plugged,charging,counter,temperature,screen_on,plug_type,current_ua,voltage_mv,imported " +
+            "SELECT time,level,plugged,charging,counter,temperature,screen_on,plug_type,current_ua,voltage_mv,imported,local " +
                 "FROM (SELECT * FROM samples ORDER BY id DESC LIMIT $MAX_SAMPLES) ORDER BY id",
             null,
         ).use { c ->
             while (c.moveToNext()) {
                 imported.add(c.getInt(10))
+                local.add(c.getInt(11) != 0)
                 result.add(
                     Observation(
                         time = c.getLong(0),
@@ -462,7 +500,7 @@ class HistoryStore(
                 )
             }
         }
-        return result to imported
+        return RowSet(result, imported, local)
     }
 
     /**
@@ -492,7 +530,8 @@ class HistoryStore(
         db.beginTransaction()
         try {
             val currentRetention = retentionDays(db)
-            val (existing, existingImported) = readRows(db)
+            val stored = readRows(db)
+            val existing = stored.observations
             val plan = ImportPlanner.plan(samples, existing, mode, currentRetention, backupRetentionDays, now)
             val outcome = plan.outcome
             if (expected != null && !outcome.agreesWith(expected)) throw ImportException(ImportRefusal.PLAN_CHANGED)
@@ -509,22 +548,24 @@ class HistoryStore(
                 }
                 check(db.insertWithOnConflict("history_settings", null, values, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
             }
-            // A merge gives the rows it adds the next generation number and leaves every stored row's generation as it
-            // was: the recorder evicts the newest generation first, so rows already on the device always rank ahead of
-            // the rows this merge adds. A replace stores the backup as the device's own history (generation 0).
-            val generation = (existingImported.maxOrNull() ?: 0) + 1
+            // A merge gives the rows it adds the next generation number and leaves every stored row's generation and
+            // origin as they were: the recorder evicts the newest generation first, so rows already on the device
+            // always rank ahead of the rows this merge adds. A replace stores the backup as the device's history for
+            // eviction (generation 0) but, like every row from a file, not as a row this device recorded itself.
+            val generation = (stored.generations.maxOrNull() ?: 0) + 1
             var nextExisting = 0
-            val imported = plan.added.map { added ->
+            val rows = plan.added.map { added ->
                 when {
-                    mode == ImportMode.REPLACE -> 0
-                    added -> generation
-                    else -> existingImported[nextExisting++]
+                    mode == ImportMode.REPLACE -> StoredOrigin(0, local = false)
+                    added -> StoredOrigin(generation, local = false)
+                    else -> StoredOrigin(stored.generations[nextExisting], stored.local[nextExisting++])
                 }
             }
-            // The first save after this import keeps what this transaction decided to keep (see [record]).
-            setPruneFloorMs(db, plan.survivalFloorMs)
+            // The first save after this import keeps what this transaction decided to keep (see [record]), and with a
+            // merge also what an earlier import still waiting for that save decided to keep.
+            protectUntilNextSave(db, mode, plan.survivalFloorMs)
             db.delete("samples", null, null)
-            insertSamples(db, plan.samples, imported)
+            insertSamples(db, plan.samples, rows)
             afterWritesInTransaction?.invoke()
             db.setTransactionSuccessful()
             return outcome
@@ -533,15 +574,18 @@ class HistoryStore(
         }
     }
 
-    private fun insertSamples(db: SQLiteDatabase, samples: List<Observation>, imported: List<Int>) {
-        require(samples.size == imported.size)
+    private class StoredOrigin(val generation: Int, val local: Boolean)
+
+    private fun insertSamples(db: SQLiteDatabase, samples: List<Observation>, origins: List<StoredOrigin>) {
+        require(samples.size == origins.size)
         db.compileStatement(
-            "INSERT INTO samples(time,level,plugged,charging,counter,temperature,screen_on,plug_type,current_ua,voltage_mv,imported) " +
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO samples(time,level,plugged,charging,counter,temperature,screen_on,plug_type,current_ua,voltage_mv,imported,local) " +
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
         ).use { statement ->
             for ((index, s) in samples.withIndex()) {
                 statement.clearBindings()
-                statement.bindLong(11, imported[index].toLong())
+                statement.bindLong(11, origins[index].generation.toLong())
+                statement.bindLong(12, if (origins[index].local) 1L else 0L)
                 statement.bindLong(1, s.time)
                 statement.bindLong(2, s.level.toLong())
                 statement.bindLong(3, if (s.plugged) 1L else 0L)
@@ -589,10 +633,12 @@ class HistoryStore(
 
         /**
          * Version of the database file: 7 added `imported` (the import generation that tells the recorder which rows to
-         * evict first), 8 added the index that serves the recorder's eviction and last-local-row lookups.
+         * evict first), 8 added the index that serves the recorder's eviction lookup, 9 added `local` (whether this
+         * device recorded the row itself) and the index that serves the recorder's last-local-row lookup.
          */
-        const val DB_VERSION = 8
+        const val DB_VERSION = 9
         const val EVICTION_INDEX_SQL = "CREATE INDEX samples_evict ON samples(imported DESC, id ASC)"
+        const val LOCAL_INDEX_SQL = "CREATE INDEX samples_local ON samples(local, id)"
         const val DEFAULT_RETENTION_DAYS = 30
         const val MAX_SAMPLES = 20_000
         const val BUSY_TIMEOUT_MS = 5000

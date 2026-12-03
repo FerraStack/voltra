@@ -10,33 +10,54 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 import java.io.InputStream
 import java.io.StringWriter
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * A document provider can stall (a pipe whose writer never finishes, a provider that hangs in open). These tests use
- * real threads but no real-time deadlines: every "the provider is stuck right now" is a latch the stuck code counts
- * down, a give-up is either a cancellation sent after that latch or a virtual-time deadline advanced after it, and the
- * waits that remain (20 s) only guard against a hang. Nothing here touches a database: abandoning a read leaves
- * history alone by construction.
+ * real threads but no real-time deadlines and no polling: every "the provider is stuck right now" is a latch the stuck
+ * code counts down; a stuck provider stays stuck until the test releases it (there is no self-release timer); a give-up
+ * is either a cancellation sent after that latch or a virtual-time deadline advanced after it; and "the slot came back"
+ * is a wait on the slots' own monitor ([ProviderRead.Operations.awaitSlots]). The only real-time values left (20 s) are
+ * hang guards. Whatever a test created is released in [release], so a failed assertion cannot leave a thread blocked.
+ * Nothing here touches a database: abandoning a read leaves history alone by construction.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProviderReadTest {
+    private val cleanups = ConcurrentLinkedQueue<() -> Unit>()
+
+    @After
+    fun release() {
+        while (true) {
+            val cleanup = cleanups.poll() ?: break
+            runCatching(cleanup)
+        }
+    }
+
+    private fun CountDownLatch.releasedAtTheEnd(): CountDownLatch = also { cleanups.add { countDown() } }
+
     /** Serves [data], then blocks until closed, like a pipe whose writer keeps it open. */
-    private class StallingStream(private val data: ByteArray) : InputStream() {
+    private inner class StallingStream(private val data: ByteArray) : InputStream() {
         private var position = 0
         val closed = CountDownLatch(1)
 
         /** Counted down when a read has used up the data and is waiting for the provider. */
         val blocked = CountDownLatch(1)
+
+        init {
+            cleanups.add { close() }
+        }
 
         override fun available(): Int = if (closed.count == 0L) 0 else data.size - position
 
@@ -53,7 +74,7 @@ class ProviderReadTest {
                 return count
             }
             blocked.countDown()
-            closed.await(30, TimeUnit.SECONDS)
+            closed.await()
             throw IOException("closed")
         }
 
@@ -72,21 +93,30 @@ class ProviderReadTest {
     private fun await(latch: CountDownLatch, what: String) =
         assertTrue("timed out waiting for $what", latch.await(20, TimeUnit.SECONDS))
 
-    private fun waitUntil(what: String, condition: () -> Boolean) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
-        while (!condition()) {
-            assertTrue("timed out waiting until $what", System.nanoTime() < deadline)
-            Thread.sleep(10)
-        }
-    }
+    private fun awaitSlots(operations: ProviderRead.Operations, reads: Int, closes: Int, what: String) =
+        assertTrue("timed out waiting for $what", operations.awaitSlots(reads, closes, 20_000))
 
     private fun providerThreads(): Int =
         Thread.getAllStackTraces().keys.count { it.isAlive && it.name.startsWith("voltra-import-") }
 
-    private fun readOnce(key: String, operations: ProviderRead.Operations, bytes: ByteArray = backupBytes()): BackupContents =
-        runBlocking {
-            ProviderRead.read(key, timeoutMs = 3_600_000L, operations = operations, open = { bytes.inputStream() }, parse = ::parse)
-        }
+    /** Reads a valid backup of [key]'s provider; every call of the provider's opener is counted in [opens]. */
+    private fun readOnce(
+        key: String,
+        operations: ProviderRead.Operations,
+        opens: AtomicInteger = AtomicInteger(),
+    ): BackupContents = runBlocking {
+        val bytes = backupBytes()
+        ProviderRead.read(
+            key,
+            timeoutMs = 3_600_000L,
+            operations = operations,
+            open = {
+                opens.incrementAndGet()
+                bytes.inputStream()
+            },
+            parse = ::parse,
+        )
+    }
 
     /**
      * Starts a read, waits (on [entered], counted down by the code under test) until the provider code is running, then
@@ -139,7 +169,7 @@ class ProviderReadTest {
     fun aValidBackupThatEndsIsReadAndItsSlotIsReturned() {
         val operations = ProviderRead.Operations(2)
         assertEquals(1, readOnce("provider", operations).samples.size)
-        waitUntil("the worker returns its slot") { operations.running == 0 }
+        awaitSlots(operations, 0, 0, "the worker to return its slot")
     }
 
     @Test
@@ -166,7 +196,7 @@ class ProviderReadTest {
         withTimeout(20_000) { job.cancelAndJoin() }
         await(told, "the provider to be told the caller gave up")
         await(stream.closed, "the stream to be closed")
-        waitUntil("the stalled worker ends once its stream is closed") { operations.running == 0 }
+        awaitSlots(operations, 0, 0, "the stalled worker to end once its stream is closed")
     }
 
     @Test
@@ -181,22 +211,22 @@ class ProviderReadTest {
     private class HeldStream(private val hold: CountDownLatch, val readEntered: CountDownLatch, val closeEntered: CountDownLatch) : InputStream() {
         override fun read(): Int {
             readEntered.countDown()
-            hold.await(30, TimeUnit.SECONDS)
+            hold.await()
             throw IOException("released")
         }
 
         override fun close() {
             closeEntered.countDown()
-            hold.await(30, TimeUnit.SECONDS)
+            hold.await()
         }
     }
 
     /**
-     * Two reads of provider "stuck" that the caller gave up on and the provider never ends: the first never leaves
-     * `open`, the second's stream blocks in `read` and then in `close`. Returns once both are provably blocked.
+     * A provider that holds what the caller gave up on until [hold] is counted down (by [release] if the test did not):
+     * the first read never leaves `open`, the second's stream blocks in `read` and then in `close`.
      */
-    private class StuckProvider {
-        val hold = CountDownLatch(1)
+    private inner class StuckProvider {
+        val hold = CountDownLatch(1).releasedAtTheEnd()
         val opens = AtomicInteger(0)
         val firstInOpen = CountDownLatch(1)
         val secondRead = CountDownLatch(1)
@@ -205,18 +235,20 @@ class ProviderReadTest {
         fun open(): InputStream? {
             if (opens.incrementAndGet() == 1) {
                 firstInOpen.countDown()
-                hold.await(30, TimeUnit.SECONDS)
+                hold.await()
                 return null
             }
             return HeldStream(hold, secondRead, secondClose)
         }
     }
 
+    /** Leaves two abandoned reads of [key] and one blocked close inside the provider; returns once all are provable. */
     private fun abandonTwoOperations(provider: StuckProvider, operations: ProviderRead.Operations, key: String) {
         abandonAfter(key, operations, provider.firstInOpen) { provider.open() }
         abandonAfter(key, operations, provider.secondRead) { provider.open() }
         await(provider.secondClose, "the abandoned stream's close to block")
         assertEquals(2, operations.running(key))
+        assertEquals(1, operations.closing(key))
     }
 
     @Test
@@ -226,80 +258,157 @@ class ProviderReadTest {
         val threadsBefore = providerThreads()
         abandonTwoOperations(provider, operations, "stuck")
 
-        // Every further attempt is refused before any thread starts: the provider is never opened again.
+        // Every further attempt is refused before any thread starts: the file is never opened, so the opener of the
+        // refused attempts (counted here, not the stuck provider's own) is never called.
+        val attempts = AtomicInteger()
         repeat(23) {
-            val refused = assertThrows(BackupException::class.java) { readOnce("stuck", operations) }
-            assertEquals("attempt $it", BackupError.READER_BUSY, refused.error)
+            val refused = assertThrows(BackupException::class.java) { readOnce("stuck", operations, attempts) }
+            assertEquals("attempt $it", BackupError.PROVIDER_BUSY, refused.error)
         }
+        assertEquals("a refused read never calls its opener", 0, attempts.get())
         assertEquals(2, provider.opens.get())
         assertEquals(2, operations.running)
-        assertTrue("closers are bounded too (${operations.closing})", operations.closing in 0..2)
-        assertTrue("threads: ${providerThreads()} vs $threadsBefore", providerThreads() <= threadsBefore + 4)
+        assertEquals("only the one close that was ever started", 1, operations.closing)
+        assertTrue("threads: ${providerThreads()} vs $threadsBefore", providerThreads() <= threadsBefore + 3)
 
         // The provider lets go: the slots come back and reads of it work again.
         provider.hold.countDown()
-        waitUntil("all provider operations ended") { operations.running == 0 && operations.closing == 0 }
-        assertEquals(1, readOnce("stuck", operations).samples.size)
+        awaitSlots(operations, 0, 0, "all provider operations to end")
+        assertEquals(1, readOnce("stuck", operations, attempts).samples.size)
+        assertEquals(1, attempts.get())
     }
 
     @Test
-    fun twoAbandonedReadsDoNotBlockAHealthyFileFromAnotherProviderAndTheBusyReaderIsNamedAsBusy() {
+    fun twoAbandonedReadsDoNotBlockAHealthyFileFromAnotherProviderAndTheBusyProviderIsNamedAsBusy() {
         val operations = ProviderRead.Operations(2, ProviderRead.MAX_TOTAL_OUTSTANDING)
         val provider = StuckProvider()
         abandonTwoOperations(provider, operations, "com.example.stuck")
 
         // A healthy local file (another provider) reads normally while two reads of the stuck provider are abandoned.
-        val healthy = readOnce("com.android.externalstorage.documents", operations)
-        assertEquals(1, healthy.samples.size)
+        val healthyOpens = AtomicInteger()
+        assertEquals(1, readOnce("com.android.externalstorage.documents", operations, healthyOpens).samples.size)
+        assertEquals(1, healthyOpens.get())
 
-        // A file of the stuck provider is not opened and is reported as a busy reader, not as this file timing out.
-        val opensBefore = provider.opens.get()
-        val busy = assertThrows(BackupException::class.java) { readOnce("com.example.stuck", operations) }
-        assertEquals(BackupError.READER_BUSY, busy.error)
-        assertEquals(opensBefore, provider.opens.get())
+        // A file of the stuck provider is not opened and is reported as this provider being busy, not as a timeout.
+        val stuckOpens = AtomicInteger()
+        val busy = assertThrows(BackupException::class.java) { readOnce("com.example.stuck", operations, stuckOpens) }
+        assertEquals(BackupError.PROVIDER_BUSY, busy.error)
+        assertEquals(0, stuckOpens.get())
 
         provider.hold.countDown()
-        waitUntil("the stuck provider's slots return") { operations.running == 0 && operations.closing == 0 }
-        assertEquals(1, readOnce("com.example.stuck", operations).samples.size)
+        awaitSlots(operations, 0, 0, "the stuck provider's slots to return")
+        assertEquals(1, readOnce("com.example.stuck", operations, stuckOpens).samples.size)
+        assertEquals(1, stuckOpens.get())
+    }
+
+    @Test
+    fun whenTheTotalIsUsedUpByOtherProvidersAHealthyLocationIsRefusedForTheRealCauseAndWorksAgainOnceASlotReturns() {
+        val operations = ProviderRead.Operations(2, 4)
+        val a = StuckProvider()
+        val b = StuckProvider()
+        abandonTwoOperations(a, operations, "com.example.a")
+        abandonTwoOperations(b, operations, "com.example.b")
+        assertEquals(4, operations.running)
+
+        // C is healthy and has no stuck read of its own, but every reader slot is used by A and B: C is refused without
+        // being opened, and the reason is the total, not C.
+        val opens = AtomicInteger()
+        val refused = assertThrows(BackupException::class.java) { readOnce("com.android.externalstorage.documents", operations, opens) }
+        assertEquals(BackupError.READERS_BUSY, refused.error)
+        assertEquals("the refused file is never opened", 0, opens.get())
+        assertEquals(4, operations.running)
+
+        // A provider that does have its own stuck reads is still told so: its own limit is reached first.
+        val own = assertThrows(BackupException::class.java) { readOnce("com.example.a", operations, opens) }
+        assertEquals(BackupError.PROVIDER_BUSY, own.error)
+        assertEquals(0, opens.get())
+
+        // A lets go: two slots return (B's two reads remain), and the same healthy file now opens and reads.
+        a.hold.countDown()
+        awaitSlots(operations, reads = 2, closes = 1, what = "provider A's slots to return")
+        assertEquals(1, readOnce("com.android.externalstorage.documents", operations, opens).samples.size)
+        assertEquals(1, opens.get())
+        // B is still stuck and still refused on its own account.
+        val stillStuck = assertThrows(BackupException::class.java) { readOnce("com.example.b", operations, opens) }
+        assertEquals(BackupError.PROVIDER_BUSY, stillStuck.error)
+        assertEquals(1, opens.get())
     }
 
     @Test
     fun theTotalNumberOfStuckReadsAcrossProvidersIsBoundedToo() {
         val operations = ProviderRead.Operations(1, 2)
-        val holds = (1..2).map { CountDownLatch(1) }
+        val holds = (1..2).map { CountDownLatch(1).releasedAtTheEnd() }
         val keys = listOf("a", "b")
         keys.forEachIndexed { index, key ->
             val entered = CountDownLatch(1)
             abandonAfter(key, operations, entered) {
                 entered.countDown()
-                holds[index].await(30, TimeUnit.SECONDS)
+                holds[index].await()
                 null
             }
         }
         assertEquals(2, operations.running)
-        val refused = assertThrows(BackupException::class.java) { readOnce("c", operations) }
-        assertEquals(BackupError.READER_BUSY, refused.error)
+        val opens = AtomicInteger()
+        val refused = assertThrows(BackupException::class.java) { readOnce("c", operations, opens) }
+        assertEquals(BackupError.READERS_BUSY, refused.error)
+        assertEquals(0, opens.get())
         holds.forEach { it.countDown() }
-        waitUntil("slots return") { operations.running == 0 }
-        assertEquals(1, readOnce("c", operations).samples.size)
+        awaitSlots(operations, 0, 0, "the slots to return")
+        assertEquals(1, readOnce("c", operations, opens).samples.size)
+    }
+
+    @Test
+    fun closesAreBoundedPerProviderAndInTotalLikeReads() {
+        val operations = ProviderRead.Operations(2, 3)
+        assertTrue(operations.tryStartCloser("a"))
+        assertTrue(operations.tryStartCloser("a"))
+        assertFalse("a third close of one provider is refused", operations.tryStartCloser("a"))
+        assertTrue("another provider still has room", operations.tryStartCloser("b"))
+        assertFalse("the total is used up", operations.tryStartCloser("c"))
+        assertEquals(2, operations.closing("a"))
+        assertEquals(3, operations.closing)
+
+        operations.finishCloser("a")
+        assertEquals(1, operations.closing("a"))
+        assertTrue("a returned slot is usable again", operations.tryStartCloser("c"))
+        assertFalse(operations.tryStartCloser("a"))
+        listOf("a", "b", "c").forEach { operations.finishCloser(it) }
+        assertEquals(0, operations.closing)
+        assertTrue(operations.awaitSlots(0, 0, 20_000))
+    }
+
+    @Test
+    fun admissionNamesWhichLimitRefusedTheRead() {
+        val operations = ProviderRead.Operations(2, 3)
+        assertEquals(ProviderRead.Admission.ADMITTED, operations.tryStartWorker("a"))
+        assertEquals(ProviderRead.Admission.ADMITTED, operations.tryStartWorker("a"))
+        assertEquals(ProviderRead.Admission.PROVIDER_FULL, operations.tryStartWorker("a"))
+        assertEquals(ProviderRead.Admission.ADMITTED, operations.tryStartWorker("b"))
+        // Both limits are reached for "a"; its own is the one that is named. "c" has none, only the total is.
+        assertEquals(ProviderRead.Admission.PROVIDER_FULL, operations.tryStartWorker("a"))
+        assertEquals(ProviderRead.Admission.TOTAL_FULL, operations.tryStartWorker("c"))
+        assertEquals(3, operations.running)
+        repeat(2) { operations.finishWorker("a") }
+        operations.finishWorker("b")
+        assertEquals(0, operations.running)
     }
 
     @Test
     fun aGiveUpWhileOpenIsBlockedClosesTheLateStreamAndFreesTheSlot() {
         val operations = ProviderRead.Operations(1)
-        val gate = CountDownLatch(1)
+        val gate = CountDownLatch(1).releasedAtTheEnd()
         val inOpen = CountDownLatch(1)
         val stream = StallingStream(backupBytes())
         val e = failWhenTheDeadlinePasses(operations = operations, entered = inOpen, open = {
             inOpen.countDown()
-            gate.await(30, TimeUnit.SECONDS)
+            gate.await()
             stream
         })
         assertEquals(BackupError.TIMED_OUT, e.error)
         assertEquals(1, operations.running)
         gate.countDown()
         await(stream.closed, "the late stream to be closed")
-        waitUntil("the slot is returned") { operations.running == 0 }
+        awaitSlots(operations, 0, 0, "the slot to be returned")
     }
 
     @Test
@@ -313,12 +422,12 @@ class ProviderReadTest {
 
     @Test
     fun aProviderThatStallsInOpenTimesOutAndItsLateStreamIsClosed() {
-        val gate = CountDownLatch(1)
+        val gate = CountDownLatch(1).releasedAtTheEnd()
         val inOpen = CountDownLatch(1)
         val stream = StallingStream(backupBytes())
         val e = failWhenTheDeadlinePasses(entered = inOpen, open = {
             inOpen.countDown()
-            gate.await(30, TimeUnit.SECONDS)
+            gate.await()
             stream
         })
         assertEquals(BackupError.TIMED_OUT, e.error)

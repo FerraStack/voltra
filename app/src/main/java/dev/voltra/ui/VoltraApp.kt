@@ -87,6 +87,34 @@ private val NavItems = listOf(
     NavItemSpec(NavDestination.SETTINGS, R.string.nav_settings, R.string.header_settings, Icons.Rounded.Settings),
 )
 
+/** The bottom navigation of the phone layout. Shared with the tests that render the app's own chrome. */
+@Composable
+internal fun VoltraNavigationBar(selected: NavDestination, onSelect: (NavDestination) -> Unit) {
+    NavigationBar(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        windowInsets = WindowInsets.safeDrawing.only(
+            WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
+        ),
+    ) {
+        NavItems.forEach { item ->
+            NavigationBarItem(
+                selected = selected == item.destination,
+                onClick = { onSelect(item.destination) },
+                icon = { Icon(item.icon, contentDescription = null) },
+                label = { Text(stringResource(item.labelRes)) },
+                colors = NavigationBarItemDefaults.colors(
+                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                ),
+            )
+        }
+    }
+}
+
 @Composable
 fun VoltraApp(
     viewModel: VoltraViewModel,
@@ -432,29 +460,7 @@ fun VoltraApp(
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 contentWindowInsets = WindowInsets.safeDrawing,
                 bottomBar = {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        windowInsets = WindowInsets.safeDrawing.only(
-                            WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
-                        ),
-                    ) {
-                        NavItems.forEach { item ->
-                            NavigationBarItem(
-                                selected = state.selectedTab == item.destination,
-                                onClick = { viewModel.selectTab(item.destination) },
-                                icon = { Icon(item.icon, contentDescription = null) },
-                                label = { Text(stringResource(item.labelRes)) },
-                                colors = NavigationBarItemDefaults.colors(
-                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                ),
-                            )
-                        }
-                    }
+                    VoltraNavigationBar(selected = state.selectedTab, onSelect = viewModel::selectTab)
                 },
             ) { innerPadding ->
                 body(

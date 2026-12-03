@@ -1,7 +1,9 @@
 package dev.voltra
 
 import android.app.Application
+import android.content.Intent
 import android.database.sqlite.SQLiteException
+import android.os.BatteryManager
 import androidx.test.core.app.ApplicationProvider
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -883,6 +885,137 @@ class HistoryImportTest {
             assertNull(HistoryBackup.preview(legacy, repository.observations(), 7, now).replace)
             assertRefusal(ImportRefusal.REPLACE_NOT_ALLOWED) { repository.importHistory(legacy, ImportMode.REPLACE, null, now) }
             assertEquals(contents.samples, repository.observations())
+        } finally {
+            repository.close()
+        }
+    }
+
+    // --- estimates about this phone come from this phone's own rows ------------------------------------------------
+
+    /** A charge session of four samples ten minutes apart: [gain] percentage points and [microAmpHours] over 30 minutes. */
+    private fun chargeSession(start: Long, firstLevel: Int, gain: Int, firstCounter: Int, microAmpHours: Int): List<Observation> =
+        (0..3).map { i ->
+            Observation(
+                time = start + i * 10 * 60_000L,
+                level = firstLevel + gain * i / 3,
+                plugged = true,
+                charging = true,
+                counter = firstCounter + microAmpHours * i / 3,
+                temperature = null,
+                screenOn = false,
+                plugType = 1,
+                currentMicroamps = null,
+                voltageMv = 4100,
+            )
+        }
+
+    private fun HistoryStore.insertLocal(rows: List<Observation>) {
+        rows.forEach { r ->
+            writableDatabase.execSQL(
+                "INSERT INTO samples(time,level,plugged,charging,counter,screen_on,plug_type) VALUES (?, ?, 1, 1, ?, 0, 1)",
+                arrayOf<Any>(r.time, r.level, r.counter ?: 0),
+            )
+        }
+    }
+
+    @Test
+    fun anImportedChargeSessionIsHistoryButNeverTheEstimateOfThisPhonesBattery() {
+        for (mode in ImportMode.values()) {
+            context.deleteDatabase(dbName)
+            val store = HistoryStore(context, dbName)
+            val repository = BatteryRepository(context, store, ownsStore = true)
+            try {
+                // The new phone is configured for 5,000 mAh. The old phone's session gained 20 points and 600,000 uAh,
+                // which on its own reads as a 3,000 mAh battery and 60 % health.
+                repository.setDesign(5_000)
+                val oldPhone = chargeSession(now - 2 * day, firstLevel = 40, gain = 20, firstCounter = 1_000_000, microAmpHours = 600_000)
+                val contents = BackupContents(1, HistoryStore.SCHEMA_VERSION, "test", now, 30, oldPhone)
+                val preview = repository.previewImport(contents, now)
+                val outcome = repository.importHistory(
+                    contents,
+                    mode,
+                    if (mode == ImportMode.REPLACE) preview.replace else preview.merge,
+                    now,
+                )
+                assertEquals("mode=$mode", oldPhone.size, outcome.stored)
+
+                val snapshot = repository.snapshot(record = false)
+                assertEquals("mode=$mode: the imported rows are in the history", oldPhone, snapshot.observations)
+                assertTrue(
+                    "mode=$mode: the imported session is still a session of the history",
+                    snapshot.sessions.any { it.charging && it.end.level - it.start.level == 20 && it.capacity == 3_000 },
+                )
+                assertNull("mode=$mode: no capacity from another phone", snapshot.estimates.capacityMah)
+                assertNull("mode=$mode: no health from another phone", snapshot.estimates.healthPercent)
+                assertNull("mode=$mode: nor in the widget", repository.cachedHealthPercent())
+
+                // A session this phone recorded itself is what the estimate uses, whatever was imported alongside it.
+                store.insertLocal(chargeSession(now - day, firstLevel = 40, gain = 20, firstCounter = 1_000_000, microAmpHours = 1_000_000))
+                repository.invalidateCapacityCache()
+                val own = repository.snapshot(record = false)
+                assertEquals("mode=$mode", 5_000, own.estimates.capacityMah)
+                assertEquals("mode=$mode", 100, own.estimates.healthPercent)
+                assertEquals("mode=$mode", 100, repository.cachedHealthPercent())
+            } finally {
+                repository.close()
+            }
+        }
+    }
+
+    // --- the refresh after an import must not change what the summary promised ----------------------------------------
+
+    private fun stickyBattery(level: Int) {
+        @Suppress("DEPRECATION")
+        context.sendStickyBroadcast(
+            Intent(Intent.ACTION_BATTERY_CHANGED)
+                .putExtra(BatteryManager.EXTRA_LEVEL, level)
+                .putExtra(BatteryManager.EXTRA_SCALE, 100),
+        )
+    }
+
+    @Test
+    fun theRefreshAfterAMergeConfirmedJustAfterMidnightShowsTheDatesTheSummaryPromised() {
+        val midnight = (now / day + 1) * day
+        val lastLocal = midnight - 10 * 60_000L // 23:50
+        val shownAt = midnight - 5 * 60_000L // 23:55
+        val confirmedAt = midnight + 60_000L // 00:01, before the collector has written anything
+        val contents = BackupContents(1, HistoryStore.SCHEMA_VERSION, null, now, 30, listOf(obs(midnight - 2 * day, 55)))
+        val store = HistoryStore(context, dbName)
+        val repository = BatteryRepository(context, store, ownsStore = true)
+        try {
+            store.seed(midnight - 3 * day to 50, lastLocal to 45)
+            stickyBattery(70) // what a recording refresh would read right now
+            val shown = repository.previewImport(contents, shownAt)
+            assertEquals(TimeRange(midnight - 3 * day, lastLocal), shown.merge.resultRange)
+            val result = repository.importHistory(contents, ImportMode.MERGE, shown.merge, confirmedAt)
+            assertEquals(shown.merge.resultRange, result.resultRange)
+
+            val before = store.observations()
+            val refreshed = repository.snapshot(record = false)
+            assertEquals("the refresh recorded nothing", before, store.observations())
+            assertEquals(before, refreshed.observations)
+            assertEquals(
+                "the history the user sees covers exactly the range the transaction reported",
+                result.resultRange,
+                ImportPlanner.rangeOf(refreshed.observations),
+            )
+            assertTrue(sameDays(shown.merge.resultRange, ImportPlanner.rangeOf(refreshed.observations), TimeZone.getDefault()))
+        } finally {
+            repository.close()
+        }
+    }
+
+    @Test
+    fun aRecordingSnapshotStillSavesTheCurrentReading() {
+        val store = HistoryStore(context, dbName)
+        val repository = BatteryRepository(context, store, ownsStore = true)
+        try {
+            stickyBattery(70)
+            assertTrue(store.observations().isEmpty())
+            repository.snapshot(record = false)
+            assertTrue("a read-only snapshot saves nothing", store.observations().isEmpty())
+            repository.snapshot()
+            assertEquals("the normal refresh saves the reading", listOf(70), store.observations().map { it.level })
         } finally {
             repository.close()
         }

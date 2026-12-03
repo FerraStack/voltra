@@ -3,7 +3,6 @@ package dev.voltra
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.InputStream
-import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resumeWithException
@@ -22,9 +21,11 @@ import kotlin.coroutines.resumeWithException
  *  - a provider that ignores both leaves its thread blocked. Voltra cannot stop it, so the thread keeps its slot in
  *    [Operations] until it really ends. Slots are counted per provider ([key]) and in total, so a provider that
  *    stalls cannot accumulate more than [MAX_OUTSTANDING] workers (and as many closers), and several of them cannot
- *    exceed [MAX_TOTAL_OUTSTANDING]. A read that finds no free slot is refused at once with [BackupError.READER_BUSY],
- *    which says the earlier reads are still stuck and is never reported as the new file timing out. Files from a
- *    provider whose slots are free still read normally while another provider is stuck. A late result is discarded.
+ *    exceed [MAX_TOTAL_OUTSTANDING] of either. A read that finds no free slot is refused at once and never reported as
+ *    the new file timing out: [BackupError.PROVIDER_BUSY] when that provider's own slots are used up (pick a file from
+ *    another location), [BackupError.READERS_BUSY] when the total is used up by other providers (no location can be
+ *    opened until a stuck read ends). Files from a provider whose slots are free still read normally while another
+ *    provider is stuck, as long as the total has room. A late result is discarded.
  * Nothing here touches the history database.
  */
 object ProviderRead {
@@ -61,49 +62,93 @@ object ProviderRead {
         }
     }
 
-    /** The slots that bound outstanding provider operations. [shared] is the one the app uses. */
+    /** Why an operation was admitted or refused (see [Operations.tryStartWorker]). */
+    internal enum class Admission { ADMITTED, PROVIDER_FULL, TOTAL_FULL }
+
+    /**
+     * The slots that bound outstanding provider operations: reads and, separately, closes, each counted per provider
+     * (at most [max] of one provider) and in total (at most [maxTotal]). [shared] is the one the app uses.
+     */
     class Operations(val max: Int, val maxTotal: Int = max * 2) {
-        private val lock = Any()
-        private val perKey = HashMap<String, Int>()
-        private var total = 0
-        private val closerSlots = Semaphore(maxTotal)
+        private class Slots {
+            val perKey = HashMap<String, Int>()
+            var total = 0
 
-        /** Reads that are still inside provider code, including ones whose caller already gave up. */
-        val running: Int get() = synchronized(lock) { total }
+            fun tryStart(key: String, max: Int, maxTotal: Int): Admission {
+                val own = perKey[key] ?: 0
+                return when {
+                    own >= max -> Admission.PROVIDER_FULL
+                    total >= maxTotal -> Admission.TOTAL_FULL
+                    else -> {
+                        perKey[key] = own + 1
+                        total++
+                        Admission.ADMITTED
+                    }
+                }
+            }
 
-        /** Reads of [key]'s provider that are still inside provider code. */
-        fun running(key: String): Int = synchronized(lock) { perKey[key] ?: 0 }
-
-        /** Closes that are still inside provider code. */
-        val closing: Int get() = maxTotal - closerSlots.availablePermits()
-
-        internal fun tryStartWorker(key: String): Boolean = synchronized(lock) {
-            val own = perKey[key] ?: 0
-            if (own >= max || total >= maxTotal) {
-                false
-            } else {
-                perKey[key] = own + 1
-                total++
-                true
+            fun finish(key: String) {
+                val own = perKey[key] ?: return
+                if (own <= 1) perKey.remove(key) else perKey[key] = own - 1
+                total--
             }
         }
 
+        private val lock = Any()
+        private val workers = Slots()
+        private val closers = Slots()
+
+        /** Reads that are still inside provider code, including ones whose caller already gave up. */
+        val running: Int get() = synchronized(lock) { workers.total }
+
+        /** Reads of [key]'s provider that are still inside provider code. */
+        fun running(key: String): Int = synchronized(lock) { workers.perKey[key] ?: 0 }
+
+        /** Closes that are still inside provider code. */
+        val closing: Int get() = synchronized(lock) { closers.total }
+
+        /** Closes of [key]'s provider that are still inside provider code. */
+        fun closing(key: String): Int = synchronized(lock) { closers.perKey[key] ?: 0 }
+
+        internal fun tryStartWorker(key: String): Admission = synchronized(lock) { workers.tryStart(key, max, maxTotal) }
+
         internal fun finishWorker(key: String) = synchronized(lock) {
-            val own = perKey[key] ?: return@synchronized
-            if (own <= 1) perKey.remove(key) else perKey[key] = own - 1
-            total--
+            workers.finish(key)
+            lock.notifyAll()
         }
 
-        internal fun tryStartCloser(): Boolean = closerSlots.tryAcquire()
+        internal fun tryStartCloser(key: String): Boolean =
+            synchronized(lock) { closers.tryStart(key, max, maxTotal) } == Admission.ADMITTED
 
-        internal fun finishCloser() = closerSlots.release()
+        internal fun finishCloser(key: String) = synchronized(lock) {
+            closers.finish(key)
+            lock.notifyAll()
+        }
+
+        /**
+         * Blocks until at most [reads] reads and [closes] closes are inside provider code, and returns true; false when
+         * [timeoutMs] passed first. It waits on the slots' own monitor, so it returns the moment the last slot is
+         * returned and needs no polling (used by tests; nothing in the app waits on it).
+         */
+        internal fun awaitSlots(reads: Int, closes: Int, timeoutMs: Long): Boolean {
+            val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+            synchronized(lock) {
+                while (workers.total > reads || closers.total > closes) {
+                    val left = (deadline - System.nanoTime()) / 1_000_000L
+                    if (left <= 0) return false
+                    lock.wait(left)
+                }
+                return true
+            }
+        }
     }
 
     val shared = Operations(MAX_OUTSTANDING, MAX_TOTAL_OUTSTANDING)
 
     /**
      * Reads one document of the provider named [key] (for a content URI, its authority). Fails with
-     * [BackupError.READER_BUSY] without opening anything when earlier reads of that provider are still stuck, with
+     * [BackupError.PROVIDER_BUSY] without opening anything when earlier reads of that provider are still stuck,
+     * [BackupError.READERS_BUSY] when the total across providers is used up, with
      * [BackupError.TIMED_OUT] when this file did not finish within [timeoutMs].
      */
     suspend fun <T : Any> read(
@@ -113,8 +158,12 @@ object ProviderRead {
         open: (Cancellation) -> InputStream?,
         parse: (InputStream) -> T,
     ): T {
-        if (!operations.tryStartWorker(key)) {
-            throw BackupException(BackupError.READER_BUSY, 0, "Earlier reads from this provider are still stuck")
+        when (operations.tryStartWorker(key)) {
+            Admission.ADMITTED -> Unit
+            Admission.PROVIDER_FULL ->
+                throw BackupException(BackupError.PROVIDER_BUSY, 0, "Earlier reads from this provider are still stuck")
+            Admission.TOTAL_FULL ->
+                throw BackupException(BackupError.READERS_BUSY, 0, "Earlier reads from several providers are still stuck")
         }
         var started = false
         try {
@@ -144,12 +193,12 @@ object ProviderRead {
                         abandoned.set(true)
                         cancellation.cancel()
                         val stream = opened.get()
-                        if (stream != null && operations.tryStartCloser()) {
+                        if (stream != null && operations.tryStartCloser(key)) {
                             Thread({
                                 try {
                                     closeQuietly(stream)
                                 } finally {
-                                    operations.finishCloser()
+                                    operations.finishCloser(key)
                                 }
                             }, "voltra-import-close").apply { isDaemon = true }.start()
                         }

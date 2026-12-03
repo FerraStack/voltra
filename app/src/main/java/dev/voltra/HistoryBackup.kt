@@ -29,7 +29,10 @@ enum class BackupError {
     TIMED_OUT,
 
     /** Earlier reads from the same provider are still stuck, so this file was not even opened (see [ProviderRead]). */
-    READER_BUSY,
+    PROVIDER_BUSY,
+
+    /** Earlier reads from other providers use up every reader slot, so this file was not even opened (see [ProviderRead]). */
+    READERS_BUSY,
 }
 
 class BackupException(
