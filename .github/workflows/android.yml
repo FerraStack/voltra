@@ -37,16 +37,29 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      # Robolectric and the plugin portal download from Maven Central, which answers hosted runners with
+      # transient errors (HTTP 429, I/O errors in `MavenArtifactFetcher`). A genuine failure fails every
+      # attempt; only a failure that goes away on a retry is hidden, and each attempt prints its own log.
       - name: Run unit tests, lint, and build debug/release/test APKs
-        run: >-
-          ./gradlew
-          :app:testDebugUnitTest
-          :app:lintDebug
-          :app:assembleDebug
-          :app:assembleDebugAndroidTest
-          :app:assembleRelease
-          -Pvoltra.signReleaseWithDebugKey=true
-          --stacktrace --console=plain
+        run: |
+          for attempt in 1 2 3; do
+            echo "::group::attempt $attempt"
+            if ./gradlew \
+              :app:testDebugUnitTest \
+              :app:lintDebug \
+              :app:assembleDebug \
+              :app:assembleDebugAndroidTest \
+              :app:assembleRelease \
+              -Pvoltra.signReleaseWithDebugKey=true \
+              --stacktrace --console=plain; then
+              echo "::endgroup::"
+              exit 0
+            fi
+            echo "::endgroup::"
+            echo "::warning::Gradle attempt $attempt failed"
+            sleep 20
+          done
+          exit 1
 
       - name: Verify release smoke APK signature
         run: >-
