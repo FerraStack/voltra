@@ -231,6 +231,11 @@ for the known and the unavailable capacity.
   1468 → 1401), while a page left away from the end came back exactly where it was. The recreation check
   therefore uses a section away from both ends; the end case is not covered and is a candidate finding for
   the first layout of a recreated page.
+- Observed, deferred: at 800×360 (landscape, 360 dp tall) and 200% font the pinned header and the navigation
+  rail leave a scroll area 198 px tall, and the Overview charge gauge is 205 px tall, so it cannot be shown whole;
+  the capture (`01-overview-gauge`) shows it covering the whole area, centred, and the test says so in its
+  output. Texts have no such exemption. A shorter header or a smaller gauge in landscape would be a product
+  change.
 - The hosted tests read the accessibility tree only after clearing the connection's node cache: without it
   the tree returned some nodes at positions and with text from before a scroll next to others from after it
   (seen on the Settings page at 720×960), and a slider's name and value are exported as two nodes (a View
