@@ -508,8 +508,11 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
         importReadJob = viewModelScope.launch {
             try {
                 val contents = ProviderRead.read(
-                    // A give-up (cancel or timeout) reaches the provider through the signal where it supports it;
-                    // ProviderRead bounds the work of providers that do not.
+                    // Reads are counted per provider, so one stuck provider does not block files from another.
+                    key = uri.authority ?: uri.scheme ?: "unknown",
+                    // A give-up (cancel or timeout) reaches the provider through this signal only while it is still
+                    // opening the file; after that Android no longer forwards it. A provider that stalls later is
+                    // handled by closing the stream and by ProviderRead's bound on stuck readers.
                     open = { cancellation ->
                         val signal = CancellationSignal()
                         cancellation.onCancel { signal.cancel() }
@@ -633,6 +636,7 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
             BackupError.TOO_LARGE -> app.getString(R.string.err_import_too_large)
             BackupError.EMPTY -> app.getString(R.string.err_import_empty)
             BackupError.TIMED_OUT -> app.getString(R.string.err_import_stalled)
+            BackupError.READER_BUSY -> app.getString(R.string.err_import_reader_busy)
             BackupError.UNREADABLE, null -> app.getString(R.string.err_import_unreadable)
         }
     }

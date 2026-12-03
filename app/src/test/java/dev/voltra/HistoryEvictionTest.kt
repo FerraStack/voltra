@@ -2,6 +2,7 @@ package dev.voltra
 
 import android.app.Application
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteDatabaseLockedException
 import androidx.test.core.app.ApplicationProvider
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -102,7 +103,7 @@ class HistoryEvictionTest {
     }
 
     @Test
-    fun rowsAnEarlierMergeAddedStayFirstInLineAfterALaterMerge() {
+    fun rowsAnEarlierMergeAddedRankAheadOfTheRowsALaterMergeAdds() {
         HistoryStore(context, dbName).use { store ->
             store.seed(now - 20 * day to 11)
             val first = (0 until 10_000).map { obs(now - 19 * day + it * minute, 22) }
@@ -117,10 +118,47 @@ class HistoryEvictionTest {
             val rows = store.observations()
             assertEquals(HistoryStore.MAX_SAMPLES, rows.size)
             assertTrue("the local row outlives every merged row it was pushed against", local in rows)
-            // Exactly the six oldest rows of the first merge went (20,006 rows were offered to a 20,000-row table).
-            assertEquals(0, rows.count { it.level == 22 && it.time <= now - 19 * day + 5 * minute })
-            assertEquals(1, rows.count { it.level == 22 && it.time == now - 19 * day + 6 * minute })
+            // Rows already stored before the second merge all stay; the six oldest rows of the second merge went
+            // (20,006 rows were offered to a 20,000-row table).
+            assertEquals(10_000, rows.count { it.level == 22 })
+            assertEquals(0, rows.count { it.level == 33 && it.time <= now - 9 * day + 5 * minute })
+            assertEquals(1, rows.count { it.level == 33 && it.time == now - 9 * day + 6 * minute })
+            assertEquals(9_000 - 6, rows.count { it.level == 33 })
         }
+    }
+
+    /**
+     * The reviewer's scenario: one local row, one row an earlier Merge restored, a second Merge of 19,997 newer rows,
+     * then two qualifying saves. [secondMerge] switches the second Merge off for the control run.
+     */
+    private fun runSecondMergeScenario(secondMerge: Boolean): List<Observation> {
+        context.deleteDatabase(dbName)
+        return HistoryStore(context, dbName).use { store ->
+            store.seed(now - 28 * day to 11)
+            store.importSamples(listOf(obs(now - 27 * day, 22)), ImportMode.MERGE, 30, now)
+            if (secondMerge) {
+                val newer = (0 until ImportPlanner.CAPACITY - 2).map { obs(now - 25 * day + it * minute, 33) }
+                assertEquals(19_997, newer.size)
+                assertEquals(19_997, store.importSamples(newer, ImportMode.MERGE, 30, now).stored)
+            }
+            store.record(reading(now + 10 * minute, 50))
+            store.record(reading(now + 20 * minute, 51))
+            store.observations()
+        }
+    }
+
+    @Test
+    fun aSecondMergeNeverEvictsARowThatWasAlreadyStoredAndSurvivesWithoutIt() {
+        val control = runSecondMergeScenario(secondMerge = false)
+        val withMerge = runSecondMergeScenario(secondMerge = true)
+        assertEquals(4, control.size) // nothing is evicted without the second merge
+        val preExisting = control.filter { it.level in listOf(11, 22) }
+        assertEquals(2, preExisting.size)
+        assertEquals(HistoryStore.MAX_SAMPLES, withMerge.size)
+        preExisting.forEach { assertTrue("pre-existing row $it survives the second merge", it in withMerge) }
+        // The second save did evict, and it took a row the second merge added (its oldest one), not an older row.
+        assertTrue(withMerge.none { it.level == 33 && it.time == now - 25 * day })
+        assertEquals(listOf(50, 51), withMerge.takeLast(2).map { it.level })
     }
 
     @Test
@@ -172,10 +210,75 @@ class HistoryEvictionTest {
                 assertTrue(c.moveToFirst())
                 assertEquals(0, c.getInt(0))
             }
+            assertTrue("the eviction index exists after the upgrade", indexNames(store).contains("samples_evict"))
             // And the upgraded store merges and records like a new one.
             store.importSamples(listOf(obs(now - 2 * day, 7)), ImportMode.MERGE, 30, now)
             store.record(reading(now, 60))
             assertEquals(listOf(7, 42, 60), store.observations().map { it.level })
+        }
+    }
+
+    private fun indexNames(store: HistoryStore): List<String> =
+        store.readableDatabase.rawQuery("SELECT name FROM sqlite_master WHERE type = 'index'", null).use { c ->
+            generateSequence { if (c.moveToNext()) c.getString(0) else null }.toList()
+        }
+
+    @Test
+    fun aVersionSevenDatabaseKeepsItsRowsAndImportMarksAndGainsTheIndex() {
+        val path = context.getDatabasePath(dbName)
+        path.parentFile?.mkdirs()
+        SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
+            db.execSQL(
+                "CREATE TABLE samples (id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, level INTEGER NOT NULL, " +
+                    "plugged INTEGER NOT NULL, charging INTEGER NOT NULL, counter INTEGER, temperature REAL, screen_on INTEGER, " +
+                    "plug_type INTEGER, current_ua INTEGER, voltage_mv INTEGER, imported INTEGER NOT NULL DEFAULT 0)",
+            )
+            db.execSQL("CREATE INDEX samples_time ON samples(time)")
+            db.execSQL("CREATE TABLE history_settings (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
+            db.execSQL("INSERT INTO history_settings(key, value) VALUES ('retention_days', 90), ('last_recorded_ms', ${now - day})")
+            db.execSQL("INSERT INTO samples(time,level,plugged,charging,imported) VALUES (${now - 3 * day},41,0,0,0)")
+            db.execSQL("INSERT INTO samples(time,level,plugged,charging,imported) VALUES (${now - 2 * day},42,0,0,1)")
+            db.execSQL("INSERT INTO samples(time,level,plugged,charging,imported) VALUES (${now - day},43,0,0,0)")
+            db.version = 7
+        }
+        HistoryStore(context, dbName).use { store ->
+            assertEquals(HistoryStore.DB_VERSION, store.readableDatabase.version)
+            assertEquals(listOf(41, 42, 43), store.observations().map { it.level })
+            assertEquals(90, store.retentionDays())
+            val marks = store.readableDatabase.rawQuery("SELECT imported FROM samples ORDER BY id", null).use { c ->
+                generateSequence { if (c.moveToNext()) c.getInt(0) else null }.toList()
+            }
+            assertEquals(listOf(0, 1, 0), marks)
+            assertTrue(indexNames(store).contains("samples_evict"))
+            val leftover = store.readableDatabase.rawQuery(
+                "SELECT COUNT(*) FROM history_settings WHERE key = 'last_recorded_ms'",
+                null,
+            ).use { it.moveToFirst(); it.getInt(0) }
+            assertEquals("the version-7 recorder marker is gone", 0, leftover)
+            // A later merge numbers its rows after the generation already in the file.
+            store.importSamples(listOf(obs(now - day - 12 * 60 * minute, 44)), ImportMode.MERGE, 90, now)
+            val after = store.readableDatabase.rawQuery("SELECT level, imported FROM samples ORDER BY id", null).use { c ->
+                generateSequence { if (c.moveToNext()) c.getInt(0) to c.getInt(1) else null }.toList()
+            }
+            assertEquals(listOf(41 to 0, 42 to 1, 44 to 2, 43 to 0), after)
+        }
+    }
+
+    @Test
+    fun theRecorderLookupsAreServedByTheIndexNotAScanAndSort() {
+        HistoryStore(context, dbName).use { store ->
+            store.seed(now - day to 5)
+            fun plan(sql: String): String =
+                store.readableDatabase.rawQuery("EXPLAIN QUERY PLAN $sql", null).use { c ->
+                    generateSequence { if (c.moveToNext()) c.getString(c.getColumnIndexOrThrow("detail")) else null }
+                        .joinToString(" | ")
+                }
+            val eviction = plan("SELECT id FROM samples ORDER BY imported DESC, id ASC LIMIT 3")
+            assertTrue(eviction, eviction.contains("samples_evict"))
+            assertTrue(eviction, !eviction.contains("TEMP B-TREE"))
+            val latestLocal = plan("SELECT time FROM samples WHERE imported = 0 ORDER BY id DESC LIMIT 1")
+            assertTrue(latestLocal, latestLocal.contains("samples_evict"))
+            assertTrue(latestLocal, !latestLocal.contains("TEMP B-TREE"))
         }
     }
 
@@ -237,6 +340,37 @@ class HistoryEvictionTest {
         }
     }
 
+    @Test
+    fun aClockThatStepsForwardBeforeTheFirstSaveCannotPruneWhatTheReplaceKept() {
+        // The reviewer's scenario: the only restored row is dated exactly on the import's retention edge plus the
+        // survival margin, so the import keeps it; the phone clock then steps forward a little over two minutes.
+        for (stepMs in listOf(0L, 1L, minute, 3 * minute, 40 * minute, day)) {
+            context.deleteDatabase(dbName)
+            HistoryStore(context, dbName).use { store ->
+                store.seed(now - 3 * day to 50)
+                val restored = obs(now - 7 * day + ImportPlanner.SURVIVAL_MARGIN_MS, 70)
+                val result = store.importSamples(listOf(restored), ImportMode.REPLACE, 7, now)
+                assertEquals("step=$stepMs", 1, result.stored)
+                store.record(reading(now + ImportPlanner.SURVIVAL_MARGIN_MS + 5_000L + stepMs, 55))
+                assertTrue("step=$stepMs: the first save keeps the row the import said it restored", restored in store.observations())
+                // Only the first save is covered: retention applies to every later one as usual.
+                store.record(reading(now + ImportPlanner.SURVIVAL_MARGIN_MS + 5_000L + stepMs + 10 * minute, 54))
+                assertTrue("step=$stepMs: later saves prune by their own clock", restored !in store.observations())
+            }
+        }
+    }
+
+    @Test
+    fun aMergeKeepsWhatItAddedThroughTheFirstSaveWhateverTheClockDoes() {
+        HistoryStore(context, dbName).use { store ->
+            store.seed(now - 3 * day to 50)
+            val edge = obs(now - 30 * day + ImportPlanner.SURVIVAL_MARGIN_MS, 70)
+            assertEquals(1, store.importSamples(listOf(edge), ImportMode.MERGE, 30, now).stored)
+            store.record(reading(now + 10 * minute, 55))
+            assertTrue(edge in store.observations())
+        }
+    }
+
     // --- finding: a collector queued behind an import that is rolled back after it wrote ----------------------------
 
     private fun await(latch: CountDownLatch, what: String) =
@@ -251,11 +385,39 @@ class HistoryEvictionTest {
     private class Contention(
         val importFailure: Throwable?,
         val collectorFailure: Throwable?,
-        val collectorFinishedBeforeRelease: Boolean,
         val events: List<String>,
     )
 
-    private fun importWithCollectorContending(store: HistoryStore, failAfterWrites: Boolean, runImport: () -> Unit): Contention {
+    /** A second connection to the same file that does not wait for a lock: it is refused while a writer holds it. */
+    private fun assertWriteLockIsHeld() {
+        SQLiteDatabase.openDatabase(context.getDatabasePath(dbName).path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.rawQuery("PRAGMA busy_timeout = 0", null).use { it.moveToFirst() }
+            assertThrows(SQLiteDatabaseLockedException::class.java) {
+                db.beginTransactionNonExclusive()
+                try {
+                    db.execSQL("INSERT INTO samples(time,level,plugged,charging) VALUES (1, 1, 0, 0)")
+                } finally {
+                    db.endTransaction()
+                }
+            }
+        }
+    }
+
+    private fun countRows(store: HistoryStore, time: Long, level: Int): Int =
+        store.readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM samples WHERE time = ? AND level = ?",
+            arrayOf(time.toString(), level.toString()),
+        ).use {
+            it.moveToFirst()
+            it.getInt(0)
+        }
+
+    private fun importWithCollectorContending(
+        store: HistoryStore,
+        importedRows: List<Observation>,
+        failAfterWrites: Boolean,
+        runImport: () -> Unit,
+    ): Contention {
         val events = java.util.Collections.synchronizedList(ArrayList<String>())
         val parked = CountDownLatch(1)
         val release = CountDownLatch(1)
@@ -290,23 +452,26 @@ class HistoryEvictionTest {
                 collectorDone.countDown()
             }
         }.apply { isDaemon = true }
-        var finishedEarly = false
         try {
             importer.start()
             await(parked, "the import to write its rows")
             collector.start()
             await(collectorAsked, "the collector to ask for the write lock")
-            // A collector that was not blocked finishes in microseconds; this one must still be waiting, and the rows
-            // the parked import wrote must not be visible to it or to anyone else yet.
-            finishedEarly = collectorDone.await(500, TimeUnit.MILLISECONDS)
-            assertEquals(
-                "an uncommitted import is invisible to readers",
-                0,
-                store.readableDatabase.rawQuery("SELECT COUNT(*) FROM samples WHERE time = ?", arrayOf(now.toString())).use {
-                    it.moveToFirst()
-                    it.getInt(0)
-                },
-            )
+            // Phase barrier: the import is parked inside its transaction and the collector has asked for the lock. What
+            // follows does not depend on how fast either thread runs.
+            // 1. The import really holds the write lock: a second connection that will not wait for it is refused at
+            //    once. Without the lock there would be nothing for the collector to queue behind.
+            assertWriteLockIsHeld()
+            // 2. The rows the parked import wrote are not visible to a reader, checked by their own identity (time and
+            //    level), and neither is the collector's row.
+            for (row in importedRows) {
+                assertEquals(
+                    "uncommitted import row ${row.time}/${row.level} is invisible to readers",
+                    0,
+                    countRows(store, row.time, row.level),
+                )
+            }
+            assertEquals("the queued collector has not saved", 0, countRows(store, now, 58))
             events.add("released")
         } finally {
             release.countDown()
@@ -317,7 +482,7 @@ class HistoryEvictionTest {
         }
         assertFalse("importer finished", importer.isAlive)
         assertFalse("collector finished", collector.isAlive)
-        return Contention(importFailure.get(), collectorFailure.get(), finishedEarly, events.toList())
+        return Contention(importFailure.get(), collectorFailure.get(), events.toList())
     }
 
     @Test
@@ -327,13 +492,13 @@ class HistoryEvictionTest {
             HistoryStore(context, dbName).use { store ->
                 store.seed(now - 3 * day to 50, now - 2 * day to 60)
                 val local = store.observations()
-                val outcome = importWithCollectorContending(store, failAfterWrites = true) {
-                    store.importSamples(listOf(obs(now - day, 65), obs(now - 2 * day - minute, 55)), mode, 7, now)
+                val incoming = listOf(obs(now - day, 65), obs(now - 2 * day - minute, 55))
+                val outcome = importWithCollectorContending(store, incoming, failAfterWrites = true) {
+                    store.importSamples(incoming, mode, 7, now)
                 }
                 assertTrue(mode.name, outcome.importFailure is IllegalStateException)
                 assertEquals(mode.name, "injected failure after writes", outcome.importFailure?.message)
                 assertEquals(mode.name, null, outcome.collectorFailure)
-                assertFalse(mode.name + ": the collector was waiting for the lock", outcome.collectorFinishedBeforeRelease)
                 assertEquals(
                     mode.name,
                     listOf("import-wrote", "collector-asked-for-lock", "released", "collector-done"),
@@ -356,12 +521,11 @@ class HistoryEvictionTest {
             store.seed(now - 3 * day to 50, now - 2 * day to 60)
             val local = store.observations()
             val incoming = listOf(obs(now - 2 * day - 1_000L, 55), obs(now - day, 65))
-            val outcome = importWithCollectorContending(store, failAfterWrites = false) {
+            val outcome = importWithCollectorContending(store, incoming, failAfterWrites = false) {
                 store.importSamples(incoming, ImportMode.MERGE, 30, now)
             }
             assertEquals(null, outcome.importFailure)
             assertEquals(null, outcome.collectorFailure)
-            assertFalse(outcome.collectorFinishedBeforeRelease)
             assertEquals(listOf("import-wrote", "collector-asked-for-lock", "released", "collector-done"), outcome.events)
             val after = store.observations()
             assertEquals(local, after.filter { it in local })

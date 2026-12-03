@@ -13,9 +13,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import dev.voltra.ImportMode
 import dev.voltra.ImportPreview
 import dev.voltra.R
+
+/**
+ * Back, Escape-style system dismissal and a tap outside the dialog all mean "not now": they close the dialog (or, for
+ * the Replace confirmation, return to the summary) and never confirm anything. Only a press on Merge or Replace
+ * changes the history. Stated explicitly so a library default cannot silently change it.
+ */
+internal val ModalProperties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = true)
 
 /**
  * The two dialogs that follow a picked backup: the summary with Merge and Replace…, and the separate confirmation
@@ -35,6 +43,7 @@ fun ImportDialogs(
     if (confirmReplace && replace != null) {
         AlertDialog(
             onDismissRequest = onDismissReplace,
+            properties = ModalProperties,
             title = { Text(stringResource(R.string.dialog_replace_title)) },
             text = {
                 Column(
@@ -92,6 +101,7 @@ fun ImportDialogs(
     val merge = preview.merge
     AlertDialog(
         onDismissRequest = onDismissImport,
+        properties = ModalProperties,
         title = { Text(stringResource(R.string.dialog_import_title)) },
         text = {
             Column(

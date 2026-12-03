@@ -27,6 +27,9 @@ enum class BackupError {
 
     /** The document provider stopped delivering data (see [ProviderRead]). */
     TIMED_OUT,
+
+    /** Earlier reads from the same provider are still stuck, so this file was not even opened (see [ProviderRead]). */
+    READER_BUSY,
 }
 
 class BackupException(
@@ -204,7 +207,7 @@ object HistoryBackup {
             replace = replace?.outcome,
             existingRange = ImportPlanner.rangeOf(existing),
             mergeKeptRange = ImportPlanner.rangeOf(merge.keptRows),
-            mergeResultRange = ImportPlanner.rangeOf(merge.samples),
+            mergeResultRange = merge.outcome.resultRange,
             replaceKeptRange = replace?.let { ImportPlanner.rangeOf(it.keptRows) },
         )
     }

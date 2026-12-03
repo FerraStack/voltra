@@ -17,6 +17,7 @@ import java.io.IOException
 import java.io.Reader
 import java.io.StringReader
 import java.io.StringWriter
+import java.util.TimeZone
 
 /** Every test uses a temporary database name and never touches the user's `history.db`. */
 @RunWith(RobolectricTestRunner::class)
@@ -28,17 +29,23 @@ class HistoryImportTest {
     private val now = 1_800_000_000_000L
     private val day = HistoryStore.DAY_MS
 
+    private var previousZone: TimeZone? = null
+
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         context.deleteDatabase(dbName)
         context.deleteDatabase(otherDbName)
+        // The summary promises dates to the day, in the device's zone: fix it so day boundaries are deterministic.
+        previousZone = TimeZone.getDefault()
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
     }
 
     @After
     fun tearDown() {
         context.deleteDatabase(dbName)
         context.deleteDatabase(otherDbName)
+        previousZone?.let { TimeZone.setDefault(it) }
     }
 
     /** A full sample; with [plain] only the columns [seed] writes, so it equals a seeded row. */
@@ -129,7 +136,7 @@ class HistoryImportTest {
                     existingLost = 2,
                     totalAfter = 4,
                 ),
-                result.copy(existingFingerprint = "", keptFingerprint = ""),
+                result.copy(existingFingerprint = "", keptFingerprint = "", resultRange = null),
             )
             assertEquals(incoming, store.observations())
             assertEquals(90, store.retentionDays())
@@ -220,13 +227,14 @@ class HistoryImportTest {
     fun commitRefusesWhenTheShownSummaryNoLongerMatches() {
         val contents = BackupContents(1, HistoryStore.SCHEMA_VERSION, null, now, 30, listOf(obs(now - 2 * day, 55)))
         HistoryStore(context, dbName).use { store ->
-            store.seed(now - 3 * day to 50)
+            store.seed(now - 3 * day to 50, now - 20 * 60_000L to 45)
             val shown = HistoryBackup.preview(contents, store.observations(), store.retentionDays(), now)
-            // A collector sample arriving while the dialog is open does not invalidate it.
+            // A collector sample arriving while the dialog is open does not invalidate it when the dates the summary
+            // promised (to the day) read the same.
             store.record(reading(now - 5 * 60_000L, 40))
             val result = store.importSamples(contents.samples, ImportMode.MERGE, 30, now, expected = shown.merge)
             assertEquals(1, result.stored)
-            assertEquals(listOf(50, 55, 40), store.observations().map { it.level })
+            assertEquals(listOf(50, 55, 45, 40), store.observations().map { it.level })
         }
         HistoryStore(context, otherDbName).use { store ->
             store.seed(now - 3 * day to 50)
@@ -245,6 +253,46 @@ class HistoryImportTest {
             }
             store.assertUnchanged(untouched, 30)
         }
+    }
+
+    @Test
+    fun aMergeSummaryOpenAcrossMidnightIsRefusedWhenOnlyTheDatesItPromisedChange() {
+        val midnight = (now / day + 1) * day
+        val shownAt = midnight - 5 * 60_000L
+        val contents = BackupContents(1, HistoryStore.SCHEMA_VERSION, null, now, 30, listOf(obs(midnight - 2 * day, 55)))
+        HistoryStore(context, dbName).use { store ->
+            store.seed(midnight - 3 * day to 50, shownAt - 10 * 60_000L to 45)
+            val shown = HistoryBackup.preview(contents, store.observations(), store.retentionDays(), shownAt)
+            assertEquals(TimeRange(midnight - 3 * day, shownAt - 10 * 60_000L), shown.merge.resultRange)
+            // The collector saves a sample on the new day while the summary is still open.
+            store.record(reading(midnight + 60_000L, 40))
+            val before = store.observations()
+            val commitAt = midnight + 120_000L
+            // Nothing the summary counted has changed: the same row would be added, nothing is skipped...
+            val now2 = ImportPlanner.plan(contents.samples, before, ImportMode.MERGE, 30, 30, commitAt).outcome
+            assertTrue(now2.copy(resultRange = shown.merge.resultRange).agreesWith(shown.merge))
+            // ...only "your history will then cover ..." now ends on another day, so the promise cannot be accepted.
+            assertTrue(!now2.agreesWith(shown.merge))
+            assertRefusal(ImportRefusal.PLAN_CHANGED) {
+                store.importSamples(contents.samples, ImportMode.MERGE, 30, commitAt, expected = shown.merge)
+            }
+            store.assertUnchanged(before, 30)
+            // Shown again with the new range, the same merge is accepted.
+            val reshown = HistoryBackup.preview(contents, store.observations(), store.retentionDays(), commitAt)
+            val result = store.importSamples(contents.samples, ImportMode.MERGE, 30, commitAt, expected = reshown.merge)
+            assertEquals(1, result.stored)
+        }
+    }
+
+    @Test
+    fun theDatesAreComparedInTheDevicesZoneNotInUtc() {
+        // 23:30 and 00:30 UTC are the same calendar day in a zone one hour behind and two days in UTC.
+        val a = TimeRange(0L, day + 23 * 3_600_000L + 30 * 60_000L)
+        val b = TimeRange(0L, 2 * day + 30 * 60_000L)
+        assertTrue(!sameDays(a, b, TimeZone.getTimeZone("UTC")))
+        assertTrue(sameDays(a, b, TimeZone.getTimeZone("GMT-01:00")))
+        assertTrue(sameDays(null, null, TimeZone.getTimeZone("UTC")))
+        assertTrue(!sameDays(a, null, TimeZone.getTimeZone("UTC")))
     }
 
     // --- merge -----------------------------------------------------------------------------------------------
@@ -883,13 +931,34 @@ class HistoryImportTest {
     }
 
     @Test
+    fun anImportedSampleDoesNotHideALocalBatteryTransitionFromTheRecorder() {
+        for (withMerge in listOf(false, true)) {
+            context.deleteDatabase(dbName)
+            HistoryStore(context, dbName).use { store ->
+                store.record(reading(now - 10 * 60_000L, 80))
+                if (withMerge) {
+                    // The old phone's sample: 79 % three minutes ago, every other compared field equal to the next reading.
+                    assertEquals(1, store.importSamples(listOf(obs(now - 3 * 60_000L, 79)), ImportMode.MERGE, 30, now).stored)
+                }
+                store.record(reading(now, 79))
+                val saved = store.observations()
+                assertEquals("withMerge=$withMerge", if (withMerge) listOf(80, 79, 79) else listOf(80, 79), saved.map { it.level })
+                assertEquals("withMerge=$withMerge: the local transition was recorded", now, saved.last().time)
+            }
+        }
+    }
+
+    @Test
     fun replaceStartsFreshSoTheJumpGuardDoesNotRememberTheReplacedHistory() {
         HistoryStore(context, dbName).use { store ->
             store.record(reading(now - 400 * day, 80)) // an old clock reading the recorder saved last
             store.importSamples(listOf(obs(now - 6 * day, 70)), ImportMode.REPLACE, 7, now)
-            // Three days on is an ordinary gap from the replaced history, so retention prunes its row as usual.
+            // Three days on is an ordinary gap from the replaced history (the old reading's 400 days are not remembered).
+            // The first save keeps what the import kept; the next one prunes by retention as usual.
             store.record(reading(now + 3 * day, 60))
-            assertEquals(listOf(60), store.observations().map { it.level })
+            assertEquals(listOf(70, 60), store.observations().map { it.level })
+            store.record(reading(now + 3 * day + 10 * 60_000L, 59))
+            assertEquals(listOf(60, 59), store.observations().map { it.level })
             store.clear()
             store.record(reading(now + 4 * day, 50))
             assertEquals(listOf(50), store.observations().map { it.level })

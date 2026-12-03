@@ -323,6 +323,8 @@
     <string name="import_reading">Reading the backup…</string>
     <string name="msg_import_cancelled">Import cancelled. Your history was not changed.</string>
     <string name="err_import_stalled">The file did not respond in time.</string>
+    <string name="err_import_reader_busy">Earlier reads from this storage location are still waiting for an answer, so this file was not opened. Pick the file from another location, try again in a minute, or close Voltra completely and reopen it.</string>
+    <string name="import_committing">Importing history… Please wait; your history is changed all at once or not at all.</string>
     <string name="err_import_unreadable">The file could not be read.</string>
 
 </resources>

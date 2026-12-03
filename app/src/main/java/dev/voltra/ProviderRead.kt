@@ -13,22 +13,29 @@ import kotlin.coroutines.resumeWithException
  * writer never finishes, a provider that hangs), and a blocking read cannot be interrupted, so the read runs on its
  * own short-lived daemon thread and the caller waits on it with a deadline and can be cancelled.
  *
- * What a give-up (timeout or cancellation) does, and what bounds it:
- *  - the provider is told: the [Cancellation] handed to `open` fires, so a provider that supports cancellation (a
- *    `CancellationSignal` given to the content resolver) can stop the work itself;
+ * What a give-up (timeout or cancellation) does, and what it does not:
+ *  - the [Cancellation] handed to `open` fires. The app wires it to the `CancellationSignal` it passes to the content
+ *    resolver, which can interrupt a provider that is still *opening* the file. Once the descriptor has been returned
+ *    Android detaches that signal from the remote provider, so it says nothing to a provider whose stream stalls later:
+ *    that case is handled by the next point, not by the signal;
  *  - the stream is closed on a separate thread (a close can block too);
- *  - a provider that ignores both leaves its thread blocked, and that thread keeps its slot in [Operations] until it
- *    really ends. Once every slot is taken, a new read is refused at once instead of starting yet another thread, so
- *    repeated attempts against a stuck provider can never accumulate more than [MAX_OUTSTANDING] workers and as many
- *    closers. A late result is discarded.
+ *  - a provider that ignores both leaves its thread blocked. Voltra cannot stop it, so the thread keeps its slot in
+ *    [Operations] until it really ends. Slots are counted per provider ([key]) and in total, so a provider that
+ *    stalls cannot accumulate more than [MAX_OUTSTANDING] workers (and as many closers), and several of them cannot
+ *    exceed [MAX_TOTAL_OUTSTANDING]. A read that finds no free slot is refused at once with [BackupError.READER_BUSY],
+ *    which says the earlier reads are still stuck and is never reported as the new file timing out. Files from a
+ *    provider whose slots are free still read normally while another provider is stuck. A late result is discarded.
  * Nothing here touches the history database.
  */
 object ProviderRead {
     /** Reading a local file of at most 8 Mi characters takes well under a second; this is only a stall bound. */
     const val TIMEOUT_MS = 20_000L
 
-    /** Most provider reads (and, separately, closes) that may be blocked in provider code at one time. */
+    /** Most reads (and, separately, closes) of one provider that may be blocked in provider code at one time. */
     const val MAX_OUTSTANDING = 2
+
+    /** Most reads blocked in provider code at one time across all providers. */
+    const val MAX_TOTAL_OUTSTANDING = 4
 
     /** Lets a provider learn that the caller gave up. Idempotent: the registered action may run more than once. */
     class Cancellation {
@@ -55,35 +62,59 @@ object ProviderRead {
     }
 
     /** The slots that bound outstanding provider operations. [shared] is the one the app uses. */
-    class Operations(val max: Int) {
-        private val workerSlots = Semaphore(max)
-        private val closerSlots = Semaphore(max)
+    class Operations(val max: Int, val maxTotal: Int = max * 2) {
+        private val lock = Any()
+        private val perKey = HashMap<String, Int>()
+        private var total = 0
+        private val closerSlots = Semaphore(maxTotal)
 
         /** Reads that are still inside provider code, including ones whose caller already gave up. */
-        val running: Int get() = max - workerSlots.availablePermits()
+        val running: Int get() = synchronized(lock) { total }
+
+        /** Reads of [key]'s provider that are still inside provider code. */
+        fun running(key: String): Int = synchronized(lock) { perKey[key] ?: 0 }
 
         /** Closes that are still inside provider code. */
-        val closing: Int get() = max - closerSlots.availablePermits()
+        val closing: Int get() = maxTotal - closerSlots.availablePermits()
 
-        internal fun tryStartWorker(): Boolean = workerSlots.tryAcquire()
+        internal fun tryStartWorker(key: String): Boolean = synchronized(lock) {
+            val own = perKey[key] ?: 0
+            if (own >= max || total >= maxTotal) {
+                false
+            } else {
+                perKey[key] = own + 1
+                total++
+                true
+            }
+        }
 
-        internal fun finishWorker() = workerSlots.release()
+        internal fun finishWorker(key: String) = synchronized(lock) {
+            val own = perKey[key] ?: return@synchronized
+            if (own <= 1) perKey.remove(key) else perKey[key] = own - 1
+            total--
+        }
 
         internal fun tryStartCloser(): Boolean = closerSlots.tryAcquire()
 
         internal fun finishCloser() = closerSlots.release()
     }
 
-    val shared = Operations(MAX_OUTSTANDING)
+    val shared = Operations(MAX_OUTSTANDING, MAX_TOTAL_OUTSTANDING)
 
+    /**
+     * Reads one document of the provider named [key] (for a content URI, its authority). Fails with
+     * [BackupError.READER_BUSY] without opening anything when earlier reads of that provider are still stuck, with
+     * [BackupError.TIMED_OUT] when this file did not finish within [timeoutMs].
+     */
     suspend fun <T : Any> read(
+        key: String,
         timeoutMs: Long = TIMEOUT_MS,
         operations: Operations = shared,
         open: (Cancellation) -> InputStream?,
         parse: (InputStream) -> T,
     ): T {
-        if (!operations.tryStartWorker()) {
-            throw BackupException(BackupError.TIMED_OUT, 0, "Earlier reads of provider files are still stuck")
+        if (!operations.tryStartWorker(key)) {
+            throw BackupException(BackupError.READER_BUSY, 0, "Earlier reads from this provider are still stuck")
         }
         var started = false
         try {
@@ -105,7 +136,7 @@ object ProviderRead {
                             if (continuation.isActive) continuation.resumeWithException(e)
                         } finally {
                             opened.get()?.let { closeQuietly(it) }
-                            operations.finishWorker()
+                            operations.finishWorker(key)
                         }
                     }, "voltra-import-read")
                     worker.isDaemon = true
@@ -130,7 +161,7 @@ object ProviderRead {
             return result ?: throw BackupException(BackupError.TIMED_OUT, 0, "The file provider did not respond in time")
         } finally {
             // If the worker could not even be started nobody else will return its slot.
-            if (!started) operations.finishWorker()
+            if (!started) operations.finishWorker(key)
         }
     }
 

@@ -2,6 +2,7 @@ package dev.voltra
 
 import java.nio.ByteBuffer
 import java.security.MessageDigest
+import java.util.TimeZone
 
 enum class ImportMode { MERGE, REPLACE }
 
@@ -51,15 +52,23 @@ data class ImportOutcome(
     val existingFingerprint: String = "",
     /** SHA-256 of the rows from the file that this import stores, in order: the exact rows the user agreed to. */
     val keptFingerprint: String = "",
+    /**
+     * First and last time of the whole history after the import: the "your history will then cover" range the summary
+     * promises. A merge's range includes the rows already stored, so a collector write can change it.
+     */
+    val resultRange: TimeRange? = null,
 ) {
     /**
      * True when this outcome is the one the user was shown: same mode and retention, the same rows from the file
      * stored, and every count the dialog showed (skipped as too recent, outside retention, over the cap, already
      * present) unchanged. For a replace it is also exactly the same stored rows being deleted. Samples the collector
-     * adds to a merge do not matter, because a merge deletes nothing.
+     * adds to a merge do not change what it deletes (nothing), so they do not matter, except that the summary promises
+     * the dates the history will cover afterwards: those must still read the same, to the day in [zone] (the unit the
+     * summary shows), or the promise the user accepted is no longer the result.
      */
-    fun agreesWith(shown: ImportOutcome): Boolean =
-        mode == shown.mode &&
+    fun agreesWith(shown: ImportOutcome, zone: TimeZone = TimeZone.getDefault()): Boolean =
+        sameDays(resultRange, shown.resultRange, zone) &&
+            mode == shown.mode &&
             retentionDays == shown.retentionDays &&
             received == shown.received &&
             tooRecent == shown.tooRecent &&
@@ -79,11 +88,25 @@ data class ImportOutcome(
 /** First and last time of a set of samples. */
 data class TimeRange(val fromMs: Long, val toMs: Long)
 
+/** True when both ranges are absent, or both start and end on the same calendar days in [zone]. */
+internal fun sameDays(a: TimeRange?, b: TimeRange?, zone: TimeZone): Boolean {
+    if (a == null || b == null) return a == null && b == null
+    fun day(ms: Long) = Math.floorDiv(ms + zone.getOffset(ms), HistoryStore.DAY_MS)
+    return day(a.fromMs) == day(b.fromMs) && day(a.toMs) == day(b.toMs)
+}
+
 /**
  * The planned result: [samples] is exactly what the table holds afterwards, in storage (acquisition) order. [added]
  * says, position by position, which of them come from the file (the rest are rows already stored, untouched).
+ * [survivalFloorMs] is the oldest time the plan's retention decision kept: the commit hands it to the recorder's first
+ * save so that save cannot prune a row the plan reported as restored.
  */
-class ImportPlan(val outcome: ImportOutcome, val samples: List<Observation>, val added: List<Boolean>) {
+class ImportPlan(
+    val outcome: ImportOutcome,
+    val samples: List<Observation>,
+    val added: List<Boolean>,
+    val survivalFloorMs: Long,
+) {
     init {
         require(samples.size == added.size)
     }
@@ -177,9 +200,11 @@ object ImportPlanner {
                 totalAfter = samples.size,
                 existingFingerprint = if (mode == ImportMode.REPLACE) fingerprint(existing) else "",
                 keptFingerprint = fingerprint(kept),
+                resultRange = rangeOf(samples),
             ),
             samples = samples,
             added = woven.map { it.second },
+            survivalFloorMs = oldest,
         )
     }
 
