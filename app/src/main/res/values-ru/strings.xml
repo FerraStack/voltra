@@ -276,7 +276,7 @@
     <string name="action_import_backup">Импортировать копию</string>
     <string name="action_export_sessions_csv">Экспортировать сессии CSV</string>
     <string name="dialog_import_title">Импортировать резервную копию?</string>
-    <string name="dialog_import_range">Измерений: %1$d, с %2$s по %3$s.</string>
+    <string name="dialog_import_range">Измерений: %1$d, с %2$s по %3$s</string>
     <string name="dialog_import_merge_line">«Объединить» добавит к истории новых измерений: %1$d, ничего не удаляя; уже есть на устройстве: %2$d.</string>
     <string name="dialog_import_replace_line">«Заменить» удалит измерения на этом устройстве (%1$d) и сохранит %2$d измерений из копии.</string>
     <string name="dialog_import_merge_not_kept">«Объединить» не сохранит: %1$d — слишком свежие или с датой в будущем, %2$d — старше срока хранения (%3$d дн.), %4$d — сверх лимита размера истории.</string>
@@ -288,10 +288,10 @@
     <string name="dialog_replace_title">Заменить всю историю?</string>
     <string name="dialog_replace_body">Измерения на этом устройстве (%1$d) будут удалены без возможности восстановления и заменены измерениями из копии (%2$d). Срок хранения станет %3$d дн.</string>
     <string name="dialog_replace_not_kept">Из файла не будет сохранено измерений: %1$d (слишком свежие, старше срока хранения или сверх лимита размера истории).</string>
-    <string name="dialog_import_merge_range">«Объединить» добавит измерения с %1$s по %2$s. Тогда история будет охватывать период с %3$s по %4$s.</string>
-    <string name="dialog_import_replace_range">«Заменить» сохранит измерения из копии с %1$s по %2$s.</string>
-    <string name="dialog_replace_deleted_range">Будет удалено: измерения на этом устройстве с %1$s по %2$s.</string>
-    <string name="dialog_replace_kept_range">Останется из копии: измерения с %1$s по %2$s.</string>
+    <string name="dialog_import_merge_range">«Объединить» добавит измерения с %1$s по %2$s. Тогда история будет охватывать период с %3$s по %4$s</string>
+    <string name="dialog_import_replace_range">«Заменить» сохранит измерения из копии с %1$s по %2$s</string>
+    <string name="dialog_replace_deleted_range">Будет удалено: измерения на этом устройстве с %1$s по %2$s</string>
+    <string name="dialog_replace_kept_range">Останется из копии: измерения с %1$s по %2$s</string>
     <string name="action_replace">Заменить</string>
     <string name="msg_backup_saved">Резервная копия сохранена</string>
     <string name="msg_sessions_exported">Сессии сохранены в CSV</string>

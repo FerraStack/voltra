@@ -1,25 +1,19 @@
 package dev.voltra
 
-import android.app.Application
-import android.content.res.Configuration
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.foundation.background
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.unit.Density
-import androidx.test.core.app.ApplicationProvider
+import androidx.test.core.app.ActivityScenario
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import dev.voltra.ui.ImportDialogs
 import dev.voltra.ui.VoltraUiState
@@ -32,6 +26,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.ParameterizedRobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
@@ -43,8 +38,10 @@ import java.util.TimeZone
  * Replace confirmation to PNG files, so a reviewer can look at them. It runs only when CI passes
  * `-Pvoltra.screenshotDir=<dir>` (see app/build.gradle.kts); an ordinary test run skips it and writes nothing.
  *
- * Each case is one (language, theme, font scale) on a phone-sized screen (411 x 891 dp). The text and the dates come
- * from the app's own resources and formatters; nothing is stubbed except the numbers in the preview.
+ * Each case is one (language, theme, font scale) on a phone-sized screen (411 x 891 dp). The language, night mode and
+ * font scale are set on the Robolectric device before the activity starts, so every window (dialogs included) uses
+ * them; the text and the dates come from the app's own resources and formatters. Only the numbers in the preview are
+ * made up.
  */
 @RunWith(ParameterizedRobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -55,7 +52,7 @@ class ImportScreenshotsTest(
     private val fontScale: Float,
 ) {
     @get:Rule
-    val composeRule = createComposeRule()
+    val composeRule = createEmptyComposeRule()
 
     private enum class Screen { SETTINGS, READING, PREVIEW, LEGACY, REPLACE }
 
@@ -63,6 +60,7 @@ class ImportScreenshotsTest(
     private val now = 1_796_000_000_000L
     private var previousLocale: Locale? = null
     private var previousZone: TimeZone? = null
+    private var scenario: ActivityScenario<ComponentActivity>? = null
     private lateinit var directory: File
 
     private fun obs(time: Long, level: Int) = Observation(
@@ -100,40 +98,28 @@ class ImportScreenshotsTest(
         directory = File(requireNotNull(target)).also { it.mkdirs() }
         previousLocale = Locale.getDefault()
         previousZone = TimeZone.getDefault()
+        RuntimeEnvironment.setQualifiers("+$language+${if (dark) "night" else "notnight"}")
+        RuntimeEnvironment.setFontScale(fontScale)
         Locale.setDefault(Locale.forLanguageTag(language))
         TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+        scenario = ActivityScenario.launch(ComponentActivity::class.java)
     }
 
     @After
     fun tearDown() {
+        scenario?.close()
         previousLocale?.let { Locale.setDefault(it) }
         previousZone?.let { TimeZone.setDefault(it) }
     }
 
     @Test
     fun capturesTheHistoryAndImportScreens() {
-        val application = ApplicationProvider.getApplicationContext<Application>()
         val full = preview(legacy = false)
         val legacy = preview(legacy = true)
         var screen by mutableStateOf(Screen.SETTINGS)
 
-        composeRule.setContent {
-            val base = LocalContext.current
-            val configuration = remember {
-                Configuration(application.resources.configuration).apply {
-                    setLocale(Locale.forLanguageTag(language))
-                    fontScale = this@ImportScreenshotsTest.fontScale
-                    uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
-                        if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
-                }
-            }
-            val localized = remember { base.createConfigurationContext(configuration) }
-            val density = LocalDensity.current
-            CompositionLocalProvider(
-                LocalContext provides localized,
-                LocalConfiguration provides configuration,
-                LocalDensity provides Density(density.density, fontScale),
-            ) {
+        scenario!!.onActivity { activity ->
+            activity.setContent {
                 VoltraTheme(darkTheme = dark) {
                     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                         SettingsScreen(
@@ -184,11 +170,13 @@ class ImportScreenshotsTest(
         fun capture(name: String, next: Screen) {
             screen = next
             composeRule.waitForIdle()
+            // The clock is paused in tests; let the progress indicator draw before the frame is taken.
+            composeRule.mainClock.advanceTimeBy(700)
+            composeRule.waitForIdle()
             captureScreenRoboImage(File(directory, "$name-$suffix.png").path)
         }
 
-        val clearHistory = localizedString(R.string.action_clear_history)
-        screen = Screen.SETTINGS
+        val clearHistory = RuntimeEnvironment.getApplication().getString(R.string.action_clear_history)
         composeRule.waitForIdle()
         // The History & Data section is near the bottom of Settings: scroll to its last control.
         composeRule.onNodeWithText(clearHistory).performScrollTo()
@@ -197,14 +185,6 @@ class ImportScreenshotsTest(
         capture("3-import-preview", Screen.PREVIEW)
         capture("4-import-preview-plain-csv", Screen.LEGACY)
         capture("5-replace-confirmation", Screen.REPLACE)
-    }
-
-    private fun localizedString(id: Int): String {
-        val context = ApplicationProvider.getApplicationContext<Application>()
-        val configuration = Configuration(context.resources.configuration).apply {
-            setLocale(Locale.forLanguageTag(language))
-        }
-        return context.createConfigurationContext(configuration).getString(id)
     }
 
     companion object {

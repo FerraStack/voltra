@@ -396,21 +396,23 @@ fun SettingsScreen(
                     lineHeight = 17.sp,
                 )
                 Spacer(Modifier.height(8.dp))
-                Row(
+                // Stacked, full-width buttons: side by side, a long translation at a large font size broke words
+                // in the middle (seen in the rendered Russian frames).
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     OutlinedButton(
                         onClick = onExportBackup,
                         enabled = !state.historyBusy,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(stringResource(R.string.action_export_backup))
                     }
                     OutlinedButton(
                         onClick = onImportBackup,
                         enabled = !state.historyBusy && !state.importReading,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(stringResource(R.string.action_import_backup))
                     }
@@ -435,19 +437,19 @@ fun SettingsScreen(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     OutlinedButton(
                         onClick = onExportCsv,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(stringResource(R.string.action_export_csv))
                     }
                     OutlinedButton(
                         onClick = onExportSessionsCsv,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(stringResource(R.string.action_export_sessions_csv))
                     }
