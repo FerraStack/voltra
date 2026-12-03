@@ -1271,7 +1271,14 @@ class UiAuditScreenshotTest {
                 swipe(viewport, up, smallStep = matchBounds != null)
             }
         }
-        error("Could not show full anchor: $text ($diagnosis)")
+        // Keep what was on screen, as a frame and as text, so that the failure can be read from the artifact.
+        runCatching { save("failure-${text.filter { it.isLetterOrDigit() }.take(24)}", requireNotNull(automation.takeScreenshot())) }
+        val onScreen = runCatching {
+            nodes().filter { it.isVisibleToUser }
+                .mapNotNull { (it.text ?: it.contentDescription)?.toString()?.take(60)?.let { label -> "$label ${bounds(it).flattenToString()}" } }
+                .take(40)
+        }.getOrNull()
+        error("Could not show full anchor: $text ($diagnosis); on screen: $onScreen")
     }
 
     private fun fullyInside(viewport: Rect, target: Rect): Boolean =
