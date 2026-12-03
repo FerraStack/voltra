@@ -125,6 +125,9 @@ class ImportDialogsBehaviourTest {
     }
 
     private fun enterOn(label: String) {
+        // A test window is never given window focus by the system; without it Compose does not hand out keyboard focus.
+        composeRule.runOnUiThread { dialog().window!!.decorView.dispatchWindowFocusChanged(true) }
+        composeRule.waitForIdle()
         val button = composeRule.onNodeWithText(label)
         button.performSemanticsAction(SemanticsActions.RequestFocus)
         composeRule.waitForIdle()
