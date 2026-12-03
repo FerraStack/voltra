@@ -650,9 +650,10 @@ class UiAuditScreenshotTest {
                 }
                 return result
             }
-            // Each poll submits the fixture through the production path, so a refresh that the system
             // started with the emulator's own reading cannot leave the host on other data. The wait ends
-            // when the host shows the expected line in a card of the named size; what it shows then is
+            // when the host shows the expected line, in a card of the named size, whole: within its line
+            // limit, without an ellipsis and not cut. A poll that still sees it cut may be a layout in
+            // progress; a line that is still cut after 20 s fails with the state of the last poll.
             // judged whole, so a clipped or shortened line fails with its actual text and size.
             fun awaitRendered(step: String, size: SizeF, expected: String, maxLines: Int) {
                 var last: HostedDetail? = null
@@ -661,7 +662,8 @@ class UiAuditScreenshotTest {
                         BatteryWidget.update(target, reading) { 94 }
                         last = rendered()
                         last?.let {
-                            it.text == expected && abs(it.widthDp - size.width) <= 1f && abs(it.heightDp - size.height) <= 1f
+                            it.text == expected && abs(it.widthDp - size.width) <= 1f && abs(it.heightDp - size.height) <= 1f &&
+                                it.lines in 1..maxLines && !it.ellipsized && !it.clipped
                         } == true
                     }
                 }
