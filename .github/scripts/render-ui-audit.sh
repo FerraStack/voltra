@@ -119,7 +119,8 @@ if grep -Eiq 'no shell command|not found|exception|usage' "$grant_log"; then
     exit 1
 fi
 
-for viewport in 360x800 540x900 720x960 800x360; do
+# The four viewports are the whole matrix; a manual run may name fewer in AUDIT_VIEWPORTS to look at one of them.
+for viewport in ${AUDIT_VIEWPORTS:-360x800 540x900 720x960 800x360}; do
     adb shell wm size "$viewport"
     for language in en ru; do
         adb shell cmd locale set-app-locales dev.voltra --user 0 --locales "$language"

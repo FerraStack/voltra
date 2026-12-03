@@ -5,6 +5,11 @@ on:
     branches: ['main']
   pull_request:
   workflow_dispatch:
+    inputs:
+      viewports:
+        description: "Viewports of the first matrix, space separated (default: all four)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -107,6 +112,8 @@ jobs:
 
       - name: Render the UI audit on hosted Android
         if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        env:
+          AUDIT_VIEWPORTS: ${{ github.event.inputs.viewports }}
         run: bash .github/scripts/render-ui-audit.sh
 
       - uses: actions/upload-artifact@v4
