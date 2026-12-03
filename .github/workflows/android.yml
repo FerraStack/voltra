@@ -37,9 +37,19 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      # Robolectric and the plugin portal download from Maven Central, which answers hosted runners with
-      # transient errors (HTTP 429, I/O errors in `MavenArtifactFetcher`). A genuine failure fails every
-      # attempt; only a failure that goes away on a retry is hidden, and each attempt prints its own log.
+      # Robolectric downloads its Android runtime jars (APIs 30 and 34) from Maven Central, which answers
+      # hosted runners with transient errors (I/O errors in `MavenArtifactFetcher`) for minutes at a time.
+      # The jars are kept in a cache that is saved even when a later step fails, so a run that got them
+      # once does not need them again.
+      - name: Restore the Robolectric runtime jars
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}-${{ github.run_id }}
+          restore-keys: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}-
+
+      # A genuine failure fails every attempt; only a failure that goes away on a retry is hidden, and
+      # each attempt prints its own log.
       - name: Run unit tests, lint, and build debug/release/test APKs
         run: |
           for attempt in 1 2 3; do
@@ -57,9 +67,16 @@ jobs:
             fi
             echo "::endgroup::"
             echo "::warning::Gradle attempt $attempt failed"
-            sleep 20
+            sleep 60
           done
           exit 1
+
+      - name: Save the Robolectric runtime jars
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}-${{ github.run_id }}
 
       - name: Verify release smoke APK signature
         run: >-
