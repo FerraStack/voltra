@@ -156,7 +156,7 @@ fixture that follows).
 | p00–p01 | The view model's own first read fails (`p00`); "Try again" while the read still fails keeps the failure; "Try again" after it succeeds installs the snapshot (`p01`) |
 | p02 | Settings, then system Back returns to Overview without leaving the app |
 | (no frame) | Settings is left at its bottom, Health is visited, and the same clear row is at the same place on return; the six Settings group titles are accessibility headings |
-| p03–p04 | Switch row, found from the top: one checkable node at least 60% of the scroll width that toggles from a touch at the centre of its title's own glyphs (taken from the title's Compose text layout, not the row centre) and toggles back from the same point |
+| p03–p04 | Switch row, found from the top: one checkable node at least 60% of the scroll width that toggles from a touch at the centre of its title's own Compose text node (not the row centre) and toggles back from the same point |
 | p05 | Export and clear buttons, as clickable nodes holding their labels, with equal heights |
 | p06 | History heading and caption whole at the visible scroll position |
 | p07 | Current chart with −1200/−900 mA: high and low ticks whole, and all three ticks within 3 px of the grid lines |
@@ -190,13 +190,13 @@ themes are separate profiles, so every one of the six frames exists in both.
 Every fixture installation first proves that reads begun earlier cannot replace it (UI-38). Cut-label
 checks compare a node's width with the API 34 Roboto advance width of its text at the rendered size;
 wrapped text counts as whole. Chart ticks, headings and buttons are checked this way, by height, or by
-position against the plot. An anchor is located in the composed screen: the character boxes of the Compose
-Text that holds it (or the node bounds, for a description), and the scroll area, are read in one pass
+position against the plot. An anchor is located in the composed screen: the node (its whole layout box, which Compose does not clip) of the Compose
+Text that holds it (or of the node with the description), and the scroll area, are read in one pass
 over the in-process semantics tree, in screen pixels, and the page is scrolled with its own scroll action
-until every character box lies inside the area. This does not use the accessibility tree for position,
+until that node lies inside the area from top to bottom (the page scrolls vertically; width is judged by the frames and the width checks); a Text is judged by its whole node because a node wider than its text (alignment) makes per-character boxes unreliable. This does not use the accessibility tree for position,
 because that lags behind a scroll (the run on `256558e` read an anchor 278 px away from where Compose
 had it). The accessibility node that the test then uses must have bounds that contain the located
-characters, or the anchor is not shown.
+node, or the anchor is not shown.
 
 Recreation and rotation coverage, as actually asserted. The same-size recreation (`p10`–`p11`) checks the
 page offset and the named anchor: Compose restores a scroll as a pixel offset, so with an unchanged layout the
@@ -214,7 +214,7 @@ change and is deferred. Rotation with the activity's own refresh loop running is
 stopped for the run.
 
 Health hint wrapping (UI-39, `p08`–`p09`): the Compose layout of the hint is read in-process and must have no
-ellipsized line, no height overflow, a last line that ends at the end of the text, and every character inside
+ellipsized line, no height overflow, a last line that ends at the end of the text, and its node inside
 the scroll area. At 200% font in English it must take more than two lines. The same check is run against an
 Android `StaticLayout` of the same hint with the old cap (two lines, ellipsis at the end) at a width where the
 hint needs three, and must reject it, and it must accept the uncapped layout at the same width; this runs

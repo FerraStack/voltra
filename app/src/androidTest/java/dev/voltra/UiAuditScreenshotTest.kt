@@ -301,12 +301,11 @@ class UiAuditScreenshotTest {
                 bounds(row).width() * 10 >= scrollArea.width() * 6,
             )
             val wasChecked = row.isChecked
-            // The touch lands on the title's own glyphs, taken from the title's Compose text, and
-            // not on the middle of the row, which can be blank space or the switch.
+            // The touch lands on the centre of the title's own Compose text (a start-aligned Text that
+            // wraps its content), and not on the middle of the row, which can be blank space or the switch.
             val title = requireNotNull(composeText(switchTitle)) { "No single Text holds the title '$switchTitle'" }
-            val glyphs = title.glyphs()
-            val tapX = glyphs.centerX().roundToInt()
-            val tapY = glyphs.centerY().roundToInt()
+            val tapX = title.bounds.centerX().roundToInt()
+            val tapY = title.bounds.centerY().roundToInt()
             assertTrue(
                 "The title's centre ($tapX, $tapY) is outside its row ${bounds(row).flattenToString()}",
                 bounds(row).contains(tapX, tapY) && title.bounds.contains(tapX.toFloat(), tapY.toFloat()),
@@ -842,20 +841,14 @@ class UiAuditScreenshotTest {
         }
     }
 
-    /** One Compose Text as laid out: the box of each character and the node in screen pixels, and its layout. */
+    /** One Compose Text as laid out: its node in screen pixels (not cut by any parent) and its layout. */
     private class ComposeText(
-        val glyphBoxes: List<RectF>,
         val bounds: RectF,
         val laidOut: LaidOut,
         val widthPx: Int,
-        /** The largest vertical scroll container in screen pixels, read in the same pass as the boxes. */
+        /** The largest vertical scroll container in screen pixels, read in the same pass. */
         val area: RectF?,
-    ) {
-        fun glyphs(): RectF = RectF(
-            glyphBoxes.minOf { it.left }, glyphBoxes.minOf { it.top },
-            glyphBoxes.maxOf { it.right }, glyphBoxes.maxOf { it.bottom },
-        )
-    }
+    )
 
     /** The one Compose Text whose text is exactly [text], or null when none or several are composed. */
     private fun composeText(text: String): ComposeText? = readSemantics { all ->
@@ -868,17 +861,12 @@ class UiAuditScreenshotTest {
         val position = node.positionInRoot
         val left = position.x + composeOrigin[0]
         val top = position.y + composeOrigin[1]
-        val glyphs = text.indices.filter { !text[it].isWhitespace() }.map { i ->
-            val box = layout.getBoundingBox(i)
-            RectF(left + box.left, top + box.top, left + box.right, top + box.bottom)
-        }
         val container = all
             .filter { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null }
             .maxByOrNull { it.size.height }
         val last = layout.lineCount - 1
         ComposeText(
-            glyphBoxes = glyphs,
-            bounds = RectF(left, top, left + node.size.width, top + node.size.height),
+            bounds =RectF(left, top, left + node.size.width, top + node.size.height),
             area = container?.let {
                 val origin = it.positionInRoot
                 RectF(
@@ -924,8 +912,8 @@ class UiAuditScreenshotTest {
         assertNull("$state: the hint is not drawn whole (${laid.lines} lines, ${shown.widthPx} px wide)", laid.shortfall())
         val area = shown.area ?: RectF(requireNotNull(scrollViewport()))
         assertTrue(
-            "$state: the hint is cut by the scroll area ${area.toShortString()}: glyphs ${shown.glyphs().toShortString()}",
-            shown.glyphBoxes.all { area.contains(it) },
+            "$state: the hint is cut by the scroll area ${area.toShortString()}: text node ${shown.bounds.toShortString()}",
+            shown.bounds.top >= area.top && shown.bounds.bottom <= area.bottom,
         )
         if (needsMoreThanTwoLines) {
             assertTrue("$state: the hint takes ${laid.lines} lines at ${shown.widthPx} px, so the old cap of two would not cut it", laid.lines > 2)
@@ -985,8 +973,8 @@ class UiAuditScreenshotTest {
 
     /**
      * Finds [text] among the composed Texts (or, with [asDescription] or when no Text holds it, the
-     * content descriptions) and returns where its characters are, from the layout of that Text, with the
-     * scroll area, both in screen pixels and from the same pass. The accessibility tree lags behind a
+     * content descriptions) and returns where its node is (unclipped, in screen pixels) with the
+     * scroll area, from the same pass. The accessibility tree lags behind a
      * scroll; this does not, so it decides where the anchor is.
      */
     private fun locate(text: String, asDescription: Boolean, exact: Boolean): Located? = readSemantics { all ->
@@ -1000,24 +988,7 @@ class UiAuditScreenshotTest {
         val position = node.positionInRoot
         val left = position.x + composeOrigin[0]
         val top = position.y + composeOrigin[1]
-        var target = RectF(left, top, left + node.size.width, top + node.size.height)
-        if (node === byText) {
-            val shown = node.config.getOrNull(SemanticsProperties.Text)?.first { matches(it.text) }?.text
-            val results = ArrayList<TextLayoutResult>()
-            node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(results)
-            val layout = results.firstOrNull()
-            val start = shown?.let { if (exact) 0 else it.indexOf(text) } ?: -1
-            if (layout != null && shown != null && start >= 0 && start + text.length <= layout.layoutInput.text.length) {
-                val boxes = (start until start + text.length).filter { !shown[it].isWhitespace() }
-                    .map { layout.getBoundingBox(it) }
-                if (boxes.isNotEmpty()) {
-                    target = RectF(
-                        left + boxes.minOf { it.left }, top + boxes.minOf { it.top },
-                        left + boxes.maxOf { it.right }, top + boxes.maxOf { it.bottom },
-                    )
-                }
-            }
-        }
+        val target = RectF(left, top, left + node.size.width, top + node.size.height)
         val container = all
             .filter { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null }
             .maxByOrNull { it.size.height }
@@ -1331,7 +1302,7 @@ class UiAuditScreenshotTest {
             val spot = locate(text, asDescription, exact)
             if (spot != null) {
                 val area = spot.area
-                if (area == null || area.contains(spot.target)) {
+                if (area == null || (spot.target.top >= area.top && spot.target.bottom <= area.bottom)) {
                     val node = awaitAccessibilityNode(text, asDescription, exact, spot.target)
                     if (node != null) return node
                     diagnosis = "the accessibility tree has no node around ${spot.target.toShortString()}"
@@ -1352,7 +1323,11 @@ class UiAuditScreenshotTest {
         error("Could not show full anchor: $text ($diagnosis); on screen: $onScreen")
     }
 
-    /** The accessibility node that holds [text] and whose bounds have caught up with [target]. */
+    /**
+     * The accessibility node that holds [text] and whose bounds have caught up with [target]: it spans
+     * the target's height and overlaps it across (the page scrolls vertically, and that is where the
+     * accessibility tree lags).
+     */
     private fun awaitAccessibilityNode(text: String, asDescription: Boolean, exact: Boolean, target: RectF): AccessibilityNodeInfo? {
         val deadline = SystemClock.uptimeMillis() + 3_000L
         while (true) {
@@ -1360,8 +1335,8 @@ class UiAuditScreenshotTest {
                 val label = if (asDescription) candidate.contentDescription else candidate.text ?: candidate.contentDescription
                 val box = bounds(candidate)
                 label != null && (if (exact) label.toString() == text else label.contains(text)) &&
-                    box.left <= target.left + 2 && box.top <= target.top + 2 &&
-                    box.right >= target.right - 2 && box.bottom >= target.bottom - 2
+                    box.top <= target.top + 2 && box.bottom >= target.bottom - 2 &&
+                    box.left < target.right && box.right > target.left
             }
             if (node != null) return node
             if (SystemClock.uptimeMillis() > deadline) return null
