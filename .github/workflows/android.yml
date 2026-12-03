@@ -47,26 +47,27 @@ jobs:
         with:
           cache-read-only: false
 
-      # Robolectric downloads its Android runtime jars (APIs 30 and 34) from Maven Central, which answers
-      # hosted runners with transient errors (I/O errors in `MavenArtifactFetcher`) for minutes at a time.
-      # The jars are kept in a cache that is saved even when a later step fails, so a run that got them
-      # once does not need them again.
+      # Robolectric downloads its Android runtime jars (APIs 30 and 34) from Maven Central into
+      # ~/.m2 at test time, and Maven Central answers hosted runners with transient errors (429, I/O
+      # errors in `MavenArtifactFetcher`). The jars are kept in one cache whose key is a hash of the files
+      # that name the Robolectric version and the test setup; it is written only by a successful run
+      # that missed the key, so a failed run never stores a partial download and a hit is never rewritten.
       - name: Restore the Robolectric runtime jars
+        id: robolectric-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository/org/robolectric
-          key: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}-${{ github.run_id }}
-          restore-keys: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}-
+          key: robolectric-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts') }}
 
-      # A genuine failure fails every attempt; only a failure that goes away on a retry is hidden, and
-      # each attempt prints its own log.
-      - name: Run unit tests, lint, and build debug/release/test APKs
+      # Only this step is retried: it resolves and downloads the plugins and libraries that the compile,
+      # unit-test and APK tasks need, so a Maven Central error does not fail the run. It runs no test and
+      # no lint, and it sleeps only between attempts.
+      - name: Prefetch Gradle dependencies (retried)
         run: |
           for attempt in 1 2 3; do
-            echo "::group::attempt $attempt"
+            echo "::group::prefetch attempt $attempt"
             if ./gradlew \
-              :app:testDebugUnitTest \
-              :app:lintDebug \
+              :app:compileDebugUnitTestKotlin \
               :app:assembleDebug \
               :app:assembleDebugAndroidTest \
               :app:assembleRelease \
@@ -76,17 +77,28 @@ jobs:
               exit 0
             fi
             echo "::endgroup::"
-            echo "::warning::Gradle attempt $attempt failed"
-            sleep 60
+            echo "::warning::Dependency prefetch attempt $attempt failed"
+            if [ "$attempt" -lt 3 ]; then
+              sleep 30
+            fi
           done
           exit 1
 
+      # Tests and lint run exactly once; a failure here is a real failure.
+      - name: Run unit tests and lint
+        run: >-
+          ./gradlew
+          :app:testDebugUnitTest
+          :app:lintDebug
+          -Pvoltra.signReleaseWithDebugKey=true
+          --stacktrace --console=plain
+
       - name: Save the Robolectric runtime jars
-        if: always()
+        if: success() && steps.robolectric-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.m2/repository/org/robolectric
-          key: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}-${{ github.run_id }}
+          key: ${{ steps.robolectric-cache.outputs.cache-primary-key }}
 
       - name: Verify release smoke APK signature
         run: >-
