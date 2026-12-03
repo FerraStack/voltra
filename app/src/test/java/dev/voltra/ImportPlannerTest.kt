@@ -44,10 +44,10 @@ class ImportPlannerTest {
 
     @Test
     fun postLimitCountsAreWhatThePreviewReports() {
-        val incoming = listOf(obs(now - 50 * day, 1), obs(now - 5 * day, 2), obs(now - 10 * minute, 3), obs(now - minute, 4))
+        val incoming = listOf(obs(now - 50 * day, 1), obs(now - 5 * day, 2), obs(now - 10 * minute, 3), obs(now + minute, 4))
         val outcome = plan(incoming, mode = ImportMode.REPLACE, backup = 30).outcome
         assertEquals(4, outcome.received)
-        assertEquals(1, outcome.tooRecent)
+        assertEquals(1, outcome.futureDated)
         assertEquals(1, outcome.outsideRetention)
         assertEquals(2, outcome.stored)
         assertEquals(2, outcome.totalAfter)
@@ -80,11 +80,26 @@ class ImportPlannerTest {
     }
 
     @Test
-    fun samplesTooCloseToNowOrInTheFutureAreSkipped() {
-        val edge = now - ImportPlanner.RECENT_MARGIN_MS
-        val outcome = plan(listOf(obs(edge, 1), obs(edge + 1, 2), obs(now + 90_000L, 3), obs(now + 400 * day, 4))).outcome
-        assertEquals(1, outcome.stored)
-        assertEquals(3, outcome.tooRecent)
+    fun onlySamplesDatedAfterTheImportAreSkippedAsFutureDated() {
+        // A reading from this very minute is valid (a backup exported a minute ago restores in full); only a row dated
+        // after the moment of the import is refused, and it is counted as such.
+        val rows = listOf(obs(now - 30_000L, 1), obs(now - 1, 2), obs(now, 3), obs(now + 1, 4), obs(now + 90_000L, 5), obs(now + 400 * day, 6))
+        val outcome = plan(rows).outcome
+        assertEquals(3, outcome.stored)
+        assertEquals(3, outcome.futureDated)
+        assertEquals(0, outcome.outsideRetention)
+        assertEquals(listOf(1, 2, 3), plan(rows).samples.map { it.level })
+    }
+
+    @Test
+    fun aBackupExportedInTheSameMinuteIsPlannedInBothModes() {
+        val exportedAt = now - 20_000L
+        val file = listOf(obs(now - 10 * minute, 80), obs(exportedAt, 79))
+        for (mode in ImportMode.values()) {
+            val outcome = plan(file, mode = mode).outcome
+            assertEquals(mode.name, 2, outcome.stored)
+            assertEquals(mode.name, 0, outcome.futureDated)
+        }
     }
 
     @Test
@@ -93,18 +108,16 @@ class ImportPlannerTest {
         val future = (0 until HistoryStore.MAX_SAMPLES).map { obs(now + 1_000L + it, 7) }
         val result = plan(future, live)
         assertEquals(0, result.outcome.stored)
-        assertEquals(HistoryStore.MAX_SAMPLES, result.outcome.tooRecent)
+        assertEquals(HistoryStore.MAX_SAMPLES, result.outcome.futureDated)
         assertEquals(live, result.samples)
         assertEquals(0, result.outcome.existingLost)
     }
 
     @Test
-    fun nextLiveSampleStillFollowsTheNewestStoredOne() {
-        // After any import the newest stored sample is at least two minutes behind "now", the window in which
-        // HistoryStore.record treats a reading as a late reader and drops it.
+    fun aFutureDatedRowNeverSortsAfterTheNewestValidOne() {
         val result = plan(listOf(obs(now + 90_000L, 1), obs(now - 3 * minute, 2)), listOf(obs(now - 20 * minute, 3)))
-        val newest = result.samples.maxOf { it.time }
-        assertTrue(now - newest >= ImportPlanner.RECENT_MARGIN_MS)
+        assertEquals(listOf(3, 2), result.samples.map { it.level })
+        assertTrue(result.samples.maxOf { it.time } <= now)
     }
 
     @Test
@@ -295,17 +308,17 @@ class ImportPlannerTest {
 
     @Test
     fun consentFailsWhenTheKeptOrSkippedRowsSwapWhileTheCountsStayTheSame() {
-        // 7-day window, judged two minutes past the import (ImportPlanner.SURVIVAL_MARGIN_MS). Preview: row A (7 days
-        // minus five minutes old) is kept and row B (one minute old) is too recent. Four minutes later A has expired and
-        // B is eligible: one kept, one skipped in both, yet different rows.
-        val a = obs(now - 7 * day + 5 * minute, 1)
-        val b = obs(now - minute, 2)
+        // 7-day window, judged ImportPlanner.RESTORE_GRACE_MS past the import. Preview: row A (7 days minus 90 minutes
+        // old) is kept and row B (ten minutes ahead) is future-dated. Forty minutes later A has left the window and B
+        // is valid: one kept, one skipped in both, yet different rows.
+        val a = obs(now - 7 * day + 90 * minute, 1)
+        val b = obs(now + 10 * minute, 2)
         for (mode in ImportMode.values()) {
             val shown = plan(listOf(a, b), mode = mode, current = 7, backup = 7).outcome
-            val later = plan(listOf(a, b), mode = mode, current = 7, backup = 7, at = now + 4 * minute).outcome
+            val later = plan(listOf(a, b), mode = mode, current = 7, backup = 7, at = now + 40 * minute).outcome
             assertEquals(mode.name, shown.stored, later.stored)
             assertEquals(mode.name, shown.overCap, later.overCap)
-            assertEquals(1, shown.tooRecent)
+            assertEquals(1, shown.futureDated)
             assertEquals(1, later.outsideRetention)
             assertTrue(mode.name, !later.agreesWith(shown))
             assertTrue(mode.name, shown.keptFingerprint != later.keptFingerprint)

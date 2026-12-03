@@ -28,7 +28,6 @@ import dev.voltra.ProviderRead
 import dev.voltra.LowBatteryAlert
 import dev.voltra.MonitorService
 import dev.voltra.R
-import dev.voltra.Sessions
 import dev.voltra.TemperatureAlert
 import dev.voltra.TemperatureUnit
 import dev.voltra.ThemeMode
@@ -93,9 +92,15 @@ data class VoltraUiState(
     val historyBusy: Boolean get() = retentionBusy || importBusy
 }
 
-class VoltraViewModel(application: Application) : AndroidViewModel(application) {
+class VoltraViewModel internal constructor(
+    application: Application,
+    private val repository: BatteryRepository,
+    /** The clock of the import flow (summary and commit); a test fixes it. */
+    private val clock: () -> Long,
+) : AndroidViewModel(application) {
+    constructor(application: Application) : this(application, BatteryRepository.getInstance(application), System::currentTimeMillis)
+
     private val app: Application = application
-    private val repository: BatteryRepository = BatteryRepository.getInstance(app)
     private val snapshotRevision = AtomicInteger(0)
 
     /** The validated backup the user is looking at in the import dialog; large, so kept out of UI state. */
@@ -217,14 +222,15 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun refresh(userInitiated: Boolean = false) {
+    /** With [record] false the refresh only reads: it saves no reading (the recovery after an import, see [confirmImport]). */
+    fun refresh(userInitiated: Boolean = false, record: Boolean = true) {
         if (_uiState.value.historyBusy) return
         val revision = snapshotRevision.get()
         if (userInitiated) {
             _uiState.update { it.copy(isRefreshing = true) }
         }
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { repository.snapshot() } }
+            val result = withContext(Dispatchers.IO) { runCatching { repository.snapshot(record) } }
             result.onSuccess { snapshot ->
                 if (revision == snapshotRevision.get() && !_uiState.value.historyBusy) {
                     _uiState.update { state ->
@@ -471,7 +477,7 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun exportSessionsCsv(uri: Uri) {
         writeDocument(uri, R.string.msg_sessions_exported) { writer ->
-            CsvExport.writeSessions(writer, Sessions.group(repository.observations()))
+            CsvExport.writeSessions(writer, repository.sessions())
         }
     }
 
@@ -520,7 +526,7 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
                     },
                     parse = { stream -> HistoryBackup.readAndClose(stream.bufferedReader()) },
                 )
-                val preview = withContext(Dispatchers.IO) { repository.previewImport(contents) }
+                val preview = withContext(Dispatchers.IO) { repository.previewImport(contents, clock()) }
                 pendingImport = contents
                 _uiState.update { it.copy(importReading = false, importPreview = preview) }
             } catch (e: CancellationException) {
@@ -562,7 +568,7 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
         snapshotRevision.incrementAndGet()
         viewModelScope.launch {
             val imported = withContext(Dispatchers.IO) {
-                runCatching { repository.importHistory(contents, mode, expected = shown) }
+                runCatching { repository.importHistory(contents, mode, expected = shown, now = clock()) }
             }
             val result = imported.getOrNull()
             if (result == null) {
@@ -570,7 +576,7 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
                 val refusal = (imported.exceptionOrNull() as? ImportException)?.reason
                 if (refusal == ImportRefusal.PLAN_CHANGED) {
                     // History, retention or time moved while the dialog was open: show the new numbers and ask again.
-                    val fresh = withContext(Dispatchers.IO) { runCatching { repository.previewImport(contents) }.getOrNull() }
+                    val fresh = withContext(Dispatchers.IO) { runCatching { repository.previewImport(contents, clock()) }.getOrNull() }
                     pendingImport = if (fresh != null) contents else null
                     _uiState.update { it.copy(importBusy = false, importPreview = fresh) }
                 } else {
@@ -605,7 +611,9 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             _snackbarMessages.tryEmit(importSummaryText(app, mode, result))
-            if (snapshot == null) refresh()
+            // If that read failed, try again, still read-only: an ordinary refresh would record a reading at the time
+            // of this confirmation and could move the history away from the dates the summary promised.
+            if (snapshot == null) refresh(record = false)
         }
     }
 }

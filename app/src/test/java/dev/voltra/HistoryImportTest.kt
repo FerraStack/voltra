@@ -130,7 +130,7 @@ class HistoryImportTest {
                     mode = ImportMode.REPLACE,
                     retentionDays = 90,
                     received = 4,
-                    tooRecent = 0,
+                    futureDated = 0,
                     duplicates = 0,
                     stored = 4,
                     outsideRetention = 0,
@@ -184,7 +184,7 @@ class HistoryImportTest {
             assertRefusal(ImportRefusal.NOTHING_TO_RESTORE) {
                 store.importSamples(listOf(obs(now - 10 * day, 50)), ImportMode.REPLACE, backupRetentionDays = 7, now = now)
             }
-            // And when everything in the file is too recent to import.
+            // And when everything in the file is dated in the future.
             assertRefusal(ImportRefusal.NOTHING_TO_RESTORE) {
                 store.importSamples(listOf(obs(now + 90_000L, 50)), ImportMode.REPLACE, backupRetentionDays = 90, now = now)
             }
@@ -601,7 +601,7 @@ class HistoryImportTest {
             store.seed(now - 30 * 60_000L to 70)
             val incoming = listOf(obs(now + 90_000L, 1), obs(now - 5 * 60_000L, 2))
             val result = store.importSamples(incoming, ImportMode.MERGE, 30, now)
-            assertEquals(1, result.tooRecent)
+            assertEquals(1, result.futureDated)
             assertEquals(1, result.stored)
             // A collector reading taken while the import was running (its timestamp is before the import's clock)
             // still lands after the newest stored sample, so it is neither dropped nor displaced.
@@ -618,7 +618,7 @@ class HistoryImportTest {
             val before = store.observations()
             val future = (0 until HistoryStore.MAX_SAMPLES).map { obs(now + 1_000L + it, 7) }
             val result = store.importSamples(future, ImportMode.MERGE, 90, now)
-            assertEquals(HistoryStore.MAX_SAMPLES, result.tooRecent)
+            assertEquals(HistoryStore.MAX_SAMPLES, result.futureDated)
             assertEquals(0, result.stored)
             store.assertUnchanged(before, 30)
         }
@@ -1085,13 +1085,15 @@ class HistoryImportTest {
     fun replaceStartsFreshSoTheJumpGuardDoesNotRememberTheReplacedHistory() {
         HistoryStore(context, dbName).use { store ->
             store.record(reading(now - 400 * day, 80)) // an old clock reading the recorder saved last
-            store.importSamples(listOf(obs(now - 6 * day, 70)), ImportMode.REPLACE, 7, now)
-            // Three days on is an ordinary gap from the replaced history (the old reading's 400 days are not remembered).
-            // The first save keeps what the import kept; the next one prunes by retention as usual.
+            store.importSamples(listOf(obs(now - 3 * day, 70)), ImportMode.REPLACE, 7, now)
+            // Three days on is an ordinary gap from the replaced history (the old reading's 400 days are not remembered),
+            // and every save prunes by the plain retention rule: the restored row is still inside the 7-day window.
             store.record(reading(now + 3 * day, 60))
             assertEquals(listOf(70, 60), store.observations().map { it.level })
             store.record(reading(now + 3 * day + 10 * 60_000L, 59))
-            assertEquals(listOf(60, 59), store.observations().map { it.level })
+            assertEquals(listOf(70, 60, 59), store.observations().map { it.level })
+            store.record(reading(now + 5 * day, 55))
+            assertEquals(listOf(60, 59, 55), store.observations().map { it.level })
             store.clear()
             store.record(reading(now + 4 * day, 50))
             assertEquals(listOf(50), store.observations().map { it.level })
@@ -1123,8 +1125,10 @@ class HistoryImportTest {
 
     @Test
     fun consentIsRefusedWhenTheKeptAndSkippedRowsSwapWhileTheCountsStayTheSame() {
-        val a = obs(now - 7 * day + 5 * 60_000L, 41)
-        val b = obs(now - 60_000L, 42)
+        // Row a is inside the 7-day window with the restore grace to spare now and outside it 40 minutes later; row b is
+        // dated ten minutes ahead (future-dated, skipped) now and valid 40 minutes later.
+        val a = obs(now - 7 * day + 90 * 60_000L, 41)
+        val b = obs(now + 10 * 60_000L, 42)
         val contents = BackupContents(1, HistoryStore.SCHEMA_VERSION, null, now, 7, listOf(a, b))
         for (mode in ImportMode.values()) {
             context.deleteDatabase(dbName)
@@ -1135,14 +1139,123 @@ class HistoryImportTest {
                 val preview = HistoryBackup.preview(contents, before, 7, now)
                 val shown = if (mode == ImportMode.REPLACE) preview.replace!! else preview.merge
                 assertEquals(1, shown.stored)
-                assertEquals(1, shown.tooRecent)
-                // Four minutes later the first row has expired and the second is eligible; the destination is the same.
+                assertEquals(1, shown.futureDated)
+                // Forty minutes later the first row is outside the window and the second is eligible; the destination is the same.
                 assertRefusal(ImportRefusal.PLAN_CHANGED) {
-                    store.importSamples(contents.samples, mode, 7, now + 4 * 60_000L, expected = shown)
+                    store.importSamples(contents.samples, mode, 7, now + 40 * 60_000L, expected = shown)
                 }
                 store.assertUnchanged(before, 7)
             }
         }
+    }
+
+    // --- a backup exported a minute ago restores in full ---------------------------------------------------------------
+
+    @Test
+    fun aBackupExportedInTheSameMinuteIsRestoredInBothModesAndTheFirstDestinationReadingIsKept() {
+        val exportedAt = now - 20_000L
+        val contents = BackupContents(
+            1,
+            HistoryStore.SCHEMA_VERSION,
+            null,
+            exportedAt,
+            30,
+            listOf(obs(now - 10 * 60_000L, 80), obs(exportedAt, 79)),
+        )
+        for (mode in ImportMode.values()) {
+            context.deleteDatabase(dbName)
+            HistoryStore(context, dbName).use { store ->
+                // The destination's own first reading, taken a few seconds before the file is picked.
+                store.record(reading(now - 30_000L, 90))
+                val shown = HistoryBackup.preview(contents, store.observations(), store.retentionDays(), now)
+                val choice = if (mode == ImportMode.REPLACE) shown.replace!! else shown.merge
+                assertEquals("mode=$mode: both rows are offered", 2, choice.stored)
+                assertEquals("mode=$mode: nothing is refused", 0, choice.notKept)
+
+                val result = store.importSamples(contents.samples, mode, 30, now, expected = choice)
+                assertEquals("mode=$mode", 2, result.stored)
+                val rows = store.observations()
+                assertTrue("mode=$mode: the same-minute row is stored", rows.any { it.time == exportedAt && it.level == 79 })
+                if (mode == ImportMode.MERGE) {
+                    assertEquals("mode=$mode: the first destination reading is kept", listOf(90), store.storedRows().localObservations.map { it.level })
+                }
+
+                // A reading the collector took while the import ran, older than the newest imported row, is still saved:
+                // the recorder compares with the last row this device recorded, never with an imported one.
+                store.record(reading(now - 25_000L, 91))
+                assertTrue("mode=$mode: the collector's reading is not dropped", store.observations().any { it.level == 91 })
+            }
+        }
+    }
+
+    // --- readings of two phones never form one session ------------------------------------------------------------------
+
+    @Test
+    fun anOldPhonesReadingBetweenTwoLocalOnesNeverJoinsThemIntoOneSessionOrRate() {
+        val hour = 60 * 60_000L
+        val t0 = now - 4 * hour
+        val oldPhone = obs(t0 + 45 * 60_000L, 79) // halfway between the two local readings
+        val store = HistoryStore(context, dbName)
+        val repository = BatteryRepository(context, store, ownsStore = true)
+        try {
+            store.seed(t0 to 80, t0 + 90 * 60_000L to 78)
+            // Two compatible discharge readings 90 minutes apart are two sessions (the gap is over 75 minutes).
+            assertEquals(2, Sessions.group(store.observations()).size)
+            store.importSamples(listOf(oldPhone), ImportMode.MERGE, 30, now)
+
+            val stored = store.storedRows()
+            assertEquals(listOf(80, 79, 78), stored.observations.map { it.level })
+            // The reviewer's repro: grouped by time alone, the three readings are one 90-minute discharge...
+            assertEquals(1, Sessions.group(stored.observations).size)
+            // ...grouped with their sources they are three sessions of one reading each, so no rate comes out of them.
+            val sessions = stored.sessions()
+            assertEquals(listOf(1, 1, 1), sessions.map { it.sampleCount })
+            assertTrue(sessions.all { it.rate == null })
+            assertNull(Sessions.averageSpeed(sessions, false))
+
+            // The History screen (the snapshot) and the sessions CSV are both built from that grouping.
+            stickyBattery(70)
+            val snapshot = repository.snapshot(record = false)
+            assertEquals(3, snapshot.sessions.size)
+            assertEquals(listOf(80, 79, 78), snapshot.observations.map { it.level })
+            assertNull(snapshot.estimates.dischargeSpeed)
+            val csv = StringWriter().also { CsvExport.writeSessions(it, repository.sessions()) }.toString()
+            assertEquals("a header and one line per session", 4, csv.trimEnd().lines().size)
+        } finally {
+            repository.close()
+        }
+    }
+
+    @Test
+    fun aRestoredHistoryAndThisPhonesOwnReadingsAreNeverOneSession() {
+        val hour = 60 * 60_000L
+        HistoryStore(context, dbName).use { store ->
+            store.importSamples(
+                listOf(obs(now - 3 * hour, 80), obs(now - 3 * hour + 30 * 60_000L, 79)),
+                ImportMode.REPLACE,
+                30,
+                now,
+            )
+            store.record(reading(now - 2 * hour, 78))
+            val stored = store.storedRows()
+            assertEquals(listOf(80, 79, 78), stored.observations.map { it.level })
+            assertEquals(1, Sessions.group(stored.observations).size)
+            assertEquals(listOf(2, 1), stored.sessions().map { it.sampleCount })
+        }
+    }
+
+    @Test
+    fun sourceBoundariesAlsoKeepScreenIntervalsFromJoiningTwoPhones() {
+        val minute = 60_000L
+        fun row(offsetMin: Long, level: Int) = obs(now - 3 * 60 * minute + offsetMin * minute, level)
+        // Screen-on readings every 20 minutes, falling 1, 3 and 1 percent.
+        val rows = listOf(row(0, 80), row(20, 79), row(40, 76), row(60, 75))
+        val oneSource = listOf(0, 0, 0, 0)
+        val twoSources = listOf(0, 0, 1, 1) // the interval from the second to the third reading spans two phones
+        assertEquals(50 * 60 / 5, Sessions.screenRemaining(rows, 50, false, true, oneSource))
+        assertEquals("the pair across the boundary is not an interval", 50 * 40 / 2, Sessions.screenRemaining(rows, 50, false, true, twoSources))
+        assertEquals(60, Sessions.observedScreenMinutes(rows, now, true, oneSource))
+        assertEquals(40, Sessions.observedScreenMinutes(rows, now, true, twoSources))
     }
 
     // The collector-queued-behind-an-import cases (committed and rolled back after the writes) live in

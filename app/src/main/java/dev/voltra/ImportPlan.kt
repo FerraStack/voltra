@@ -8,7 +8,7 @@ enum class ImportMode { MERGE, REPLACE }
 
 /** Why an import was stopped before it changed anything. */
 enum class ImportRefusal {
-    /** Nothing from the file would be stored (everything is too recent, outside retention, or already here). */
+    /** Nothing from the file would be stored (everything is future-dated, outside retention, or already here). */
     NOTHING_TO_RESTORE,
 
     /** The history, the retention setting or the time moved since the summary was shown, so its numbers are stale. */
@@ -30,13 +30,17 @@ data class ImportOutcome(
     val retentionDays: Int,
     /** Samples in the file. */
     val received: Int,
-    /** Samples skipped because they are newer than the import cutoff (clock skew or future dates). */
-    val tooRecent: Int,
+    /** Samples skipped because they are dated after the moment of the import (a wrong clock or an edited file). */
+    val futureDated: Int,
     /** Merge only: samples that are already stored on this device. */
     val duplicates: Int,
     /** Samples from the file that are stored after the import. */
     val stored: Int,
-    /** Samples from the file dropped because they are older than the retention window. */
+    /**
+     * Samples from the file dropped because retention would not keep them: older than the retention window, or about
+     * to leave it within [ImportPlanner.RESTORE_GRACE_MS] of the import (a row the next saves would prune is not
+     * "restored"). Counted before anything is deleted, so the preview shows exactly what the import refuses.
+     */
     val outsideRetention: Int,
     /** Samples from the file dropped because the history is full (oldest first). */
     val overCap: Int,
@@ -60,7 +64,7 @@ data class ImportOutcome(
 ) {
     /**
      * True when this outcome is the one the user was shown: same mode and retention, the same rows from the file
-     * stored, and every count the dialog showed (skipped as too recent, outside retention, over the cap, already
+     * stored, and every count the dialog showed (skipped as future-dated, outside retention, over the cap, already
      * present) unchanged. For a replace it is also exactly the same stored rows being deleted. Samples the collector
      * adds to a merge do not change what it deletes (nothing), so they do not matter, except that the summary promises
      * the dates the history will cover afterwards: those must still read the same, to the day in [zone] (the unit the
@@ -71,7 +75,7 @@ data class ImportOutcome(
             mode == shown.mode &&
             retentionDays == shown.retentionDays &&
             received == shown.received &&
-            tooRecent == shown.tooRecent &&
+            futureDated == shown.futureDated &&
             duplicates == shown.duplicates &&
             stored == shown.stored &&
             outsideRetention == shown.outsideRetention &&
@@ -82,7 +86,7 @@ data class ImportOutcome(
             (mode == ImportMode.MERGE || totalAfter == shown.totalAfter)
 
     /** Samples from the file that are read but not kept for any reason other than being duplicates. */
-    val notKept: Int get() = tooRecent + outsideRetention + overCap
+    val notKept: Int get() = futureDated + outsideRetention + overCap
 }
 
 /** First and last time of a set of samples. */
@@ -98,14 +102,11 @@ internal fun sameDays(a: TimeRange?, b: TimeRange?, zone: TimeZone): Boolean {
 /**
  * The planned result: [samples] is exactly what the table holds afterwards, in storage (acquisition) order. [added]
  * says, position by position, which of them come from the file (the rest are rows already stored, untouched).
- * [survivalFloorMs] is the oldest time the plan's retention decision kept: the commit hands it to the recorder's first
- * save so that save cannot prune a row the plan reported as restored.
  */
 class ImportPlan(
     val outcome: ImportOutcome,
     val samples: List<Observation>,
     val added: List<Boolean>,
-    val survivalFloorMs: Long,
 ) {
     init {
         require(samples.size == added.size)
@@ -118,18 +119,20 @@ class ImportPlan(
 /**
  * Pure planning of an import: no database access, no clock reads. Rules, in order:
  *
- *  1. Samples newer than `now - [RECENT_MARGIN_MS]` are skipped. This keeps clock-skewed or future-dated input from
- *     sorting after, and therefore silently discarding, a reading the collector takes next (the recorder drops a
- *     reading that is up to that margin older than the newest stored one).
+ *  1. Samples dated after [now] are skipped and counted as future-dated. A sample at or before `now` is valid, however
+ *     close to `now` it is: the recorder compares each reading with the last row *this device recorded* (never with an
+ *     imported row), so an imported row cannot make it drop a reading, and a backup exported a minute ago can be
+ *     restored as it is. The first reading this device took stays the first local row.
  *  2. Merge keeps every stored sample exactly as it is, in its order, and weaves the new ones in by time ([weave]); a
  *     clock rollback that already splits two sessions stays split. Replace stores the file's rows as written and is the
  *     only mode that deletes stored rows.
- *  3. Rows from the file older than the retention window are dropped. There is no exemption for old archives: a row
- *     the collector would prune on its next saves is not "restored". The window is measured from [SURVIVAL_MARGIN_MS]
- *     after the import, because the collector saves a reading soon after every import (and that save prunes by its own
- *     time): a row that would be pruned by it is outside the window now, so a Replace can never report success and
- *     then lose every row it restored. The commit also stores that decision ([ImportPlan.survivalFloorMs]) and the
- *     recorder's first save after the import prunes by it, so a clock that has moved on by then cannot overrule it.
+ *  3. Rows from the file that retention would not keep are refused here, before anything is deleted, and counted in
+ *     [ImportOutcome.outsideRetention] for the preview: a row older than the retention window, or one that would be
+ *     older than it within [RESTORE_GRACE_MS] of the import. There is no exemption for old archives and no later
+ *     protection for a row at the edge: the recorder prunes by its own clock on every save, so a row that the plan
+ *     keeps is one that stays inside the window for at least [RESTORE_GRACE_MS] after the import, however many saves
+ *     the collector makes in that time (it is the plain retention rule, nothing is held back for a first save). After
+ *     that the row ages out like any other.
  *  4. If the history would exceed the sample cap, the oldest rows *of the file* (by time, earlier position first on a
  *     tie) are dropped. A merge never evicts a stored row, so no input order can push out newer local history.
  *     The cap is [CAPACITY], one below the table's size limit: the recorder evicts the first row by insertion order
@@ -137,15 +140,12 @@ class ImportPlan(
  *     import leaves that one slot free instead of letting its own refresh evict a row.
  */
 object ImportPlanner {
-    /** Same size as the recorder's late-reader window in [HistoryStore.record]. */
-    const val RECENT_MARGIN_MS = 120_000L
-
     /**
-     * How far past the import the retention window is judged. The follow-up save runs within milliseconds, but the
-     * time of the reading it stores is not under the import's control, so this is the same two-minute allowance as
-     * [RECENT_MARGIN_MS].
+     * How long a row the plan keeps is guaranteed to stay inside the retention window after the import: one hour, so a
+     * Replace that reports a row as restored does not lose it to the collector's next saves, even when the app is
+     * reopened some minutes later. The preview counts what this refuses with the other rows retention would not keep.
      */
-    const val SURVIVAL_MARGIN_MS = RECENT_MARGIN_MS
+    const val RESTORE_GRACE_MS = 60 * 60_000L
 
     /** Rows an import may leave in the table: room is kept for the recorder's very next save. */
     const val CAPACITY = HistoryStore.MAX_SAMPLES - 1
@@ -168,16 +168,15 @@ object ImportPlanner {
         now: Long,
     ): ImportPlan {
         val retention = retentionAfter(mode, currentRetentionDays, backupRetentionDays)
-        val cutoff = now - RECENT_MARGIN_MS
         // Compare and store rows the way the database returns them (see Observation.canonical).
-        val eligible = incoming.map { it.canonical() }.filter { it.time <= cutoff }
-        val tooRecent = incoming.size - eligible.size
+        val eligible = incoming.map { it.canonical() }.filter { it.time <= now }
+        val futureDated = incoming.size - eligible.size
 
         val base = if (mode == ImportMode.REPLACE) emptyList() else existing
         val fresh = if (mode == ImportMode.MERGE) HistoryBackup.newSamples(eligible, existing) else eligible
         val duplicates = if (mode == ImportMode.MERGE) eligible.size - fresh.size else 0
 
-        val oldest = now + SURVIVAL_MARGIN_MS - retention * HistoryStore.DAY_MS
+        val oldest = now + RESTORE_GRACE_MS - retention * HistoryStore.DAY_MS
         val durable = fresh.filter { it.time >= oldest }
         val outsideRetention = fresh.size - durable.size
 
@@ -192,7 +191,7 @@ object ImportPlanner {
                 mode = mode,
                 retentionDays = retention,
                 received = incoming.size,
-                tooRecent = tooRecent,
+                futureDated = futureDated,
                 duplicates = duplicates,
                 stored = kept.size,
                 outsideRetention = outsideRetention,
@@ -205,7 +204,6 @@ object ImportPlanner {
             ),
             samples = samples,
             added = woven.map { it.second },
-            survivalFloorMs = oldest,
         )
     }
 

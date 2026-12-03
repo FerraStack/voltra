@@ -312,10 +312,10 @@ class HistoryEvictionTest {
     }
 
     @Test
-    fun aReplacedRowThatClearsTheSurvivalMarginIsStillThereAfterTheFollowUpSave() {
+    fun aReplacedRowThatClearsTheRestoreGraceIsStillThereAfterTheFollowUpSave() {
         HistoryStore(context, dbName).use { store ->
             store.seed(now - 3 * day to 50)
-            val keep = obs(now - 7 * day + ImportPlanner.SURVIVAL_MARGIN_MS, 70)
+            val keep = obs(now - 7 * day + ImportPlanner.RESTORE_GRACE_MS, 70)
             val result = store.importSamples(listOf(keep), ImportMode.REPLACE, 7, now)
             assertEquals(1, result.stored)
             // The save the app makes right after an import, one millisecond later.
@@ -330,8 +330,8 @@ class HistoryEvictionTest {
             store.seed(now - day to 60)
             val rows = listOf(
                 obs(now - 7 * day, 1), // on the edge: would be pruned by the follow-up save
-                obs(now - 7 * day + ImportPlanner.SURVIVAL_MARGIN_MS - 1, 2), // just inside the margin
-                obs(now - 7 * day + ImportPlanner.SURVIVAL_MARGIN_MS, 3),
+                obs(now - 7 * day + ImportPlanner.RESTORE_GRACE_MS - 1, 2), // one millisecond short of the grace
+                obs(now - 7 * day + ImportPlanner.RESTORE_GRACE_MS, 3),
                 obs(now - 6 * day, 4),
             )
             val result = store.importSamples(rows, ImportMode.REPLACE, 7, now)
@@ -343,32 +343,90 @@ class HistoryEvictionTest {
     }
 
     @Test
-    fun aClockThatStepsForwardBeforeTheFirstSaveCannotPruneWhatTheReplaceKept() {
-        // The reviewer's scenario: the only restored row is dated exactly on the import's retention edge plus the
-        // survival margin, so the import keeps it; the phone clock then steps forward a little over two minutes.
-        for (stepMs in listOf(0L, 1L, minute, 3 * minute, 40 * minute, day)) {
+    fun aRestoredRowSurvivesEveryCollectorSaveInsideTheGraceAndAgesOutLikeAnyOtherAfterIt() {
+        // The row is dated exactly at the edge the plan keeps (retention edge plus the restore grace). However many
+        // readings the collector saves in the next 40 minutes, and however many minutes after the import the first one
+        // comes, the plain retention rule leaves it in place: nothing depends on "the first save".
+        for (stepMs in listOf(0L, 1L, minute, 3 * minute, 40 * minute)) {
             context.deleteDatabase(dbName)
             HistoryStore(context, dbName).use { store ->
                 store.seed(now - 3 * day to 50)
-                val restored = obs(now - 7 * day + ImportPlanner.SURVIVAL_MARGIN_MS, 70)
+                val restored = obs(now - 7 * day + ImportPlanner.RESTORE_GRACE_MS, 70)
                 val result = store.importSamples(listOf(restored), ImportMode.REPLACE, 7, now)
                 assertEquals("step=$stepMs", 1, result.stored)
-                store.record(reading(now + ImportPlanner.SURVIVAL_MARGIN_MS + 5_000L + stepMs, 55))
-                assertTrue("step=$stepMs: the first save keeps the row the import said it restored", restored in store.observations())
-                // Only the first save is covered: retention applies to every later one as usual.
-                store.record(reading(now + ImportPlanner.SURVIVAL_MARGIN_MS + 5_000L + stepMs + 10 * minute, 54))
-                assertTrue("step=$stepMs: later saves prune by their own clock", restored !in store.observations())
+                val firstSave = now + 5_000L + stepMs
+                store.record(reading(firstSave, 55))
+                store.record(reading(firstSave + 15_000L, 54))
+                store.record(reading(firstSave + 10 * minute, 53))
+                assertTrue("step=$stepMs: the row the import said it restored is still there", restored in store.observations())
+                // Past the grace it ages out by the same rule as every other row.
+                store.record(reading(now + ImportPlanner.RESTORE_GRACE_MS + 10 * minute, 52))
+                assertTrue("step=$stepMs: later it is pruned like any row", restored !in store.observations())
             }
         }
     }
 
     @Test
-    fun aMergeKeepsWhatItAddedThroughTheFirstSaveWhateverTheClockDoes() {
+    fun aReplaceNearTheRetentionEdgeKeepsExactlyWhatThePreviewPromisedThroughReopenAndTwoSaves() {
+        // Seven-day retention. Row "edge" is two minutes inside the window at the import: the old plan counted it as
+        // restored, and the second save after reopening pruned it. Now the preview refuses it, before anything is
+        // deleted, and every row it promises is still there after the reopen and both saves.
+        val edge = obs(now - 7 * day + 2 * minute, 71)
+        val kept = obs(now - 7 * day + ImportPlanner.RESTORE_GRACE_MS + 2 * minute, 72)
+        val fresh = obs(now - day, 73)
+        val contents = BackupContents(1, HistoryStore.SCHEMA_VERSION, null, now, 7, listOf(edge, kept, fresh))
+        var store = HistoryStore(context, dbName)
+        try {
+            store.seed(now - 3 * day to 50)
+            val before = store.observations()
+            val shown = HistoryBackup.preview(contents, before, store.retentionDays(), now).replace!!
+            assertEquals("the refused row is counted in the preview", 1, shown.outsideRetention)
+            assertEquals(2, shown.stored)
+            assertEquals(1, shown.existingLost)
+            assertEquals("showing the preview deletes nothing", before, store.observations())
+
+            val result = store.importSamples(contents.samples, ImportMode.REPLACE, 7, now, expected = shown)
+            assertEquals(shown, result)
+            assertEquals(listOf(72, 73), store.observations().map { it.level })
+
+            // The app is reopened three minutes later; the collector saves two different levels 15 seconds apart.
+            store.close()
+            store = HistoryStore(context, dbName)
+            store.record(reading(now + 3 * minute, 55))
+            store.record(reading(now + 3 * minute + 15_000L, 54))
+            assertEquals(
+                "the outcome is what the preview promised: its rows and the two saves, nothing lost",
+                listOf(72, 73, 55, 54),
+                store.observations().map { it.level },
+            )
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun aReplaceWhoseOnlyRowIsInsideTheGraceEdgeIsRefusedBeforeAnythingIsDeleted() {
+        HistoryStore(context, dbName).use { store ->
+            store.seed(now - 3 * day to 50, now - day to 60)
+            val before = store.observations()
+            val edge = obs(now - 7 * day + 2 * minute, 70)
+            val e = assertThrows(ImportException::class.java) {
+                store.importSamples(listOf(edge), ImportMode.REPLACE, 7, now)
+            }
+            assertEquals(ImportRefusal.NOTHING_TO_RESTORE, e.reason)
+            assertEquals(before, store.observations())
+            assertEquals(30, store.retentionDays())
+        }
+    }
+
+    @Test
+    fun aMergeKeepsWhatItAddedThroughAnyNumberOfSavesInsideTheGrace() {
         HistoryStore(context, dbName).use { store ->
             store.seed(now - 3 * day to 50)
-            val edge = obs(now - 30 * day + ImportPlanner.SURVIVAL_MARGIN_MS, 70)
+            val edge = obs(now - 30 * day + ImportPlanner.RESTORE_GRACE_MS, 70)
             assertEquals(1, store.importSamples(listOf(edge), ImportMode.MERGE, 30, now).stored)
             store.record(reading(now + 10 * minute, 55))
+            store.record(reading(now + 10 * minute + 15_000L, 54))
             assertTrue(edge in store.observations())
         }
     }
@@ -384,11 +442,6 @@ class HistoryEvictionTest {
             generateSequence { if (c.moveToNext()) c.getInt(0) to c.getInt(1) else null }.toList()
         }
 
-    private fun pendingFloor(store: HistoryStore): Long? =
-        store.readableDatabase.rawQuery("SELECT value FROM history_settings WHERE key = 'import_prune_floor_ms'", null).use { c ->
-            if (c.moveToFirst()) c.getLong(0) else null
-        }
-
     @Test
     fun aVersionEightDatabaseGainsTheLocalColumnAndItsIndexAndKeepsItsRows() {
         val path = context.getDatabasePath(dbName)
@@ -402,7 +455,7 @@ class HistoryEvictionTest {
             db.execSQL("CREATE INDEX samples_time ON samples(time)")
             db.execSQL("CREATE INDEX samples_evict ON samples(imported DESC, id ASC)")
             db.execSQL("CREATE TABLE history_settings (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
-            db.execSQL("INSERT INTO history_settings(key, value) VALUES ('retention_days', 90), ('import_prune_floor_ms', ${now - 5 * day})")
+            db.execSQL("INSERT INTO history_settings(key, value) VALUES ('retention_days', 90)")
             db.execSQL("INSERT INTO samples(time,level,plugged,charging,imported) VALUES (${now - 4 * day},41,0,0,0)")
             db.execSQL("INSERT INTO samples(time,level,plugged,charging,imported) VALUES (${now - 3 * day},42,0,0,1)")
             db.execSQL("INSERT INTO samples(time,level,plugged,charging,imported) VALUES (${now - 2 * day},43,0,0,0)")
@@ -413,7 +466,6 @@ class HistoryEvictionTest {
             assertEquals(HistoryStore.DB_VERSION, store.readableDatabase.version)
             assertEquals(listOf(41, 42, 43, 44), store.observations().map { it.level })
             assertEquals(90, store.retentionDays())
-            assertEquals("the pending protection survives the upgrade", now - 5 * day, pendingFloor(store))
             assertEquals(listOf(0 to 1, 1 to 0, 0 to 1, 2 to 0), origins(store))
             assertTrue(indexNames(store).containsAll(listOf("samples_evict", "samples_local", "samples_time")))
             assertEquals(listOf(41, 43), store.storedRows().localObservations.map { it.level })
@@ -423,18 +475,16 @@ class HistoryEvictionTest {
         }
     }
 
-    // --- finding: a second import must not cancel what the first one still waits to have protected -----------------
+    // --- two imports minutes apart: both restored rows are subject to the plain retention rule only ---------------
 
     @Test
-    fun aSecondImportKeepsTheProtectionTheFirstOneStillWaitsForTheNextSaveToHonour() {
-        // Seven-day retention. The first import restores a row on the retention edge; the collector skips its writes
-        // (unchanged readings), so no save happens before the second import, three minutes later, adds another row.
-        // The next save, a minute after that, would prune the first row by its own clock unless the first import's
-        // protection is still there. Every combination of "first import", and of a close and reopen of the database
-        // between the imports and before the save, must keep both rows.
+    fun rowsOfTwoImportsMinutesApartBothSurviveTheSavesThatFollowAndAgeOutLikeAnyRow() {
+        // Seven-day retention. The first import restores a row on the edge the plan keeps; three minutes later a second
+        // import adds another. The collector's saves after that (with the database closed and reopened in between, in
+        // every combination) prune by the plain rule, which leaves both rows in place inside the grace.
         val laterNow = now + 3 * minute
-        val firstRow = obs(now - 7 * day + ImportPlanner.SURVIVAL_MARGIN_MS, 61)
-        val secondRow = obs(laterNow - 7 * day + ImportPlanner.SURVIVAL_MARGIN_MS, 62)
+        val firstRow = obs(now - 7 * day + ImportPlanner.RESTORE_GRACE_MS, 61)
+        val secondRow = obs(laterNow - 7 * day + ImportPlanner.RESTORE_GRACE_MS, 62)
         for (first in ImportMode.values()) {
             for ((reopenBetween, reopenBeforeSave) in listOf(false to false, true to false, false to true, true to true)) {
                 val label = "first=$first reopenBetween=$reopenBetween reopenBeforeSave=$reopenBeforeSave"
@@ -454,40 +504,16 @@ class HistoryEvictionTest {
                         store = HistoryStore(context, dbName)
                     }
                     store.record(reading(laterNow + minute, 55))
-                    assertTrue("$label: the first import's row survives the first save", firstRow in store.observations())
-                    assertTrue("$label: the second import's row survives it too", secondRow in store.observations())
-                    assertEquals(label, null, pendingFloor(store))
-                    // Only the first save is covered: retention applies to every later one as usual.
-                    store.record(reading(laterNow + 11 * minute, 54))
+                    store.record(reading(laterNow + minute + 15_000L, 54))
+                    assertTrue("$label: the first import's row survives two saves", firstRow in store.observations())
+                    assertTrue("$label: the second import's row survives them too", secondRow in store.observations())
+                    // Past the grace the first row ages out by its own clock.
+                    store.record(reading(now + ImportPlanner.RESTORE_GRACE_MS + 10 * minute, 53))
                     assertTrue("$label: later saves prune by their own clock", firstRow !in store.observations())
                 } finally {
                     store.close()
                 }
             }
-        }
-    }
-
-    @Test
-    fun theProtectionOnlyMovesDownForAMergeAndAReplaceStartsAFreshOne() {
-        val laterNow = now + 3 * minute
-        HistoryStore(context, dbName).use { store ->
-            store.setRetentionDays(7, now)
-            val firstFloor = now + ImportPlanner.SURVIVAL_MARGIN_MS - 7 * day
-            val laterFloor = laterNow + ImportPlanner.SURVIVAL_MARGIN_MS - 7 * day
-            store.importSamples(listOf(obs(firstFloor, 61)), ImportMode.MERGE, 7, now)
-            assertEquals(firstFloor, pendingFloor(store))
-            // A merge whose own floor is later does not raise it...
-            store.importSamples(listOf(obs(laterFloor, 62)), ImportMode.MERGE, 7, laterNow)
-            assertEquals(firstFloor, pendingFloor(store))
-            // ...a merge that stores nothing leaves it alone...
-            assertEquals(0, store.importSamples(listOf(obs(laterFloor, 62)), ImportMode.MERGE, 7, laterNow).stored)
-            assertEquals(firstFloor, pendingFloor(store))
-            // ...and a replace deleted the rows the earlier floor protected, so its floor stands alone.
-            store.importSamples(listOf(obs(laterFloor, 63)), ImportMode.REPLACE, 7, laterNow)
-            assertEquals(laterFloor, pendingFloor(store))
-            // A save consumes it.
-            store.record(reading(laterNow + minute, 55))
-            assertEquals(null, pendingFloor(store))
         }
     }
 

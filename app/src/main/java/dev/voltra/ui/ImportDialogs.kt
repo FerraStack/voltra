@@ -139,7 +139,7 @@ fun ImportDialogs(
                     Text(
                         stringResource(
                             R.string.dialog_import_merge_not_kept,
-                            merge.tooRecent,
+                            merge.futureDated,
                             merge.outsideRetention,
                             merge.retentionDays,
                             merge.overCap,
@@ -167,7 +167,7 @@ fun ImportDialogs(
                         Text(
                             stringResource(
                                 R.string.dialog_import_replace_not_kept,
-                                replace.tooRecent,
+                                replace.futureDated,
                                 replace.outsideRetention,
                                 replace.retentionDays,
                                 replace.overCap,

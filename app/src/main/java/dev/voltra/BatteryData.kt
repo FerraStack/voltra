@@ -148,6 +148,14 @@ class BatteryRepository internal constructor(
     @Synchronized
     fun observations(): List<Observation> = history.observations()
 
+    /** The sessions the History screen shows, with the source boundaries of [StoredRows.sessions]; the sessions CSV is written from these. */
+    @Synchronized
+    fun sessions(): List<BatterySession> = history.storedRows().sessions()
+
+    /** Test seam: runs first in [snapshot] with its `record` argument (a test can fail it). Always null in the app. */
+    @Volatile
+    internal var onSnapshot: ((Boolean) -> Unit)? = null
+
     /** History plus the retention setting, for writing a backup file. Design capacity and other settings stay local. */
     @Synchronized
     fun backupContents(appVersion: String, now: Long = System.currentTimeMillis()): BackupContents =
@@ -359,10 +367,12 @@ class BatteryRepository internal constructor(
      */
     @Synchronized
     fun snapshot(record: Boolean = true): BatterySnapshot {
+        onSnapshot?.invoke(record)
         val reading = sampleInternal(record)
         val stored = history.storedRows()
         val observations = stored.observations
-        val sessions = Sessions.group(observations)
+        // Readings from different sources (this phone, an old phone's file) stay apart in every derived interval.
+        val sessions = stored.sessions()
         val capacity = Sessions.capacity(Sessions.group(stored.localObservations))
         updateCapacityCache(capacity)
         val health = BatteryMath.health(capacity, designCapacity)
@@ -373,16 +383,16 @@ class BatteryRepository internal constructor(
                 remainingMinutes = Sessions.remaining(sessions, reading.level, reading.plugged),
                 capacityMah = capacity,
                 healthPercent = health,
-                screenOnMinutes = Sessions.screenRemaining(observations, reading.level, reading.plugged, true),
-                screenOffMinutes = Sessions.screenRemaining(observations, reading.level, reading.plugged, false),
+                screenOnMinutes = Sessions.screenRemaining(observations, reading.level, reading.plugged, true, stored.sources),
+                screenOffMinutes = Sessions.screenRemaining(observations, reading.level, reading.plugged, false, stored.sources),
                 chargeSpeed = Sessions.averageSpeed(sessions, true),
                 dischargeSpeed = Sessions.averageSpeed(sessions, false),
                 chargeRemaining = Sessions.chargeRemaining(sessions, reading),
                 sourceSpeeds = listOf(1, 2, 4, 8)
                     .mapNotNull { type -> Sessions.averageSpeed(sessions, true, type)?.let { type to it } }
                     .toMap(),
-                observedScreenOn = Sessions.observedScreenMinutes(observations, reading.time, true),
-                observedScreenOff = Sessions.observedScreenMinutes(observations, reading.time, false),
+                observedScreenOn = Sessions.observedScreenMinutes(observations, reading.time, true, stored.sources),
+                observedScreenOff = Sessions.observedScreenMinutes(observations, reading.time, false, stored.sources),
             ),
             observations = observations,
             sessions = sessions,

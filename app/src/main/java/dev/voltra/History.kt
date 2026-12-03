@@ -80,21 +80,29 @@ data class BatterySession(
 object Sessions {
     const val MAX_GAP = 75 * 60_000L
 
-    fun group(readings: List<Observation>): List<BatterySession> {
+    /**
+     * Groups [readings] (in storage order) into sessions. With [sources] (one per reading) a change of source ends the
+     * session as well: readings from two phones, or from a file and this phone, never form one session, so no
+     * duration, drop or rate is derived across them.
+     */
+    fun group(readings: List<Observation>, sources: List<Int>? = null): List<BatterySession> {
         if (readings.isEmpty()) return emptyList()
+        require(sources == null || sources.size == readings.size)
         val result = mutableListOf<BatterySession>()
         var start = readings.first()
         var previous = start
         var count = 1
         var peakTemperature = start.temperature
-        for (next in readings.drop(1)) {
+        for (index in 1 until readings.size) {
+            val next = readings[index]
             val gap = next.time - previous.time
             val counterDelta = if (next.counter != null && previous.counter != null) {
                 next.counter.toLong() - previous.counter
             } else {
                 null
             }
-            val reset = gap !in 1..MAX_GAP ||
+            val reset = (sources != null && sources[index] != sources[index - 1]) ||
+                gap !in 1..MAX_GAP ||
                 next.plugged != previous.plugged ||
                 next.charging != previous.charging ||
                 (next.plugged && next.plugType != null && previous.plugType != null && next.plugType != previous.plugType) ||
@@ -165,9 +173,17 @@ object Sessions {
         return values.last().first
     }
 
-    fun observedScreenMinutes(points: List<Observation>, now: Long, screenOn: Boolean): Int {
+    /** The pairs of neighbouring readings that come from one source (all of them without [sources]). */
+    private fun neighbours(points: List<Observation>, sources: List<Int>?): List<Pair<Observation, Observation>> {
+        require(sources == null || sources.size == points.size)
+        return (1 until points.size)
+            .filter { sources == null || sources[it] == sources[it - 1] }
+            .map { points[it - 1] to points[it] }
+    }
+
+    fun observedScreenMinutes(points: List<Observation>, now: Long, screenOn: Boolean, sources: List<Int>? = null): Int {
         val since = now - 24 * 60 * 60_000L
-        val duration = points.zipWithNext().sumOf { (a, b) ->
+        val duration = neighbours(points, sources).sumOf { (a, b) ->
             val gap = b.time - a.time
             if (a.time >= since && b.time <= now && a.screenOn == screenOn && b.screenOn == screenOn && gap in 1..MAX_GAP) {
                 gap
@@ -179,11 +195,17 @@ object Sessions {
     }
 
     /** A rough subset of intervals whose end points report the same screen state. */
-    fun screenRemaining(points: List<Observation>, level: Int, plugged: Boolean, screenOn: Boolean): Int? {
+    fun screenRemaining(
+        points: List<Observation>,
+        level: Int,
+        plugged: Boolean,
+        screenOn: Boolean,
+        sources: List<Int>? = null,
+    ): Int? {
         if (plugged || level <= 0) return null
         var minutes = 0.0
         var drop = 0
-        points.zipWithNext().forEach { (a, b) ->
+        neighbours(points, sources).forEach { (a, b) ->
             val elapsed = b.time - a.time
             val delta = a.level - b.level
             if (!a.plugged && !b.plugged && a.screenOn == screenOn && b.screenOn == screenOn && elapsed in 1..MAX_GAP && delta in 0..10) {
@@ -206,14 +228,33 @@ object Sessions {
 }
 
 /** The stored rows in insertion order, with whether this device recorded each itself (rather than a file adding it). */
-class StoredRows(val observations: List<Observation>, private val local: List<Boolean>) {
+class StoredRows(
+    val observations: List<Observation>,
+    private val local: List<Boolean>,
+    /** Per row, the import generation that added it (0 for a row this device recorded or a Replace restored). */
+    generations: List<Int> = List(observations.size) { 0 },
+) {
     init {
-        require(observations.size == local.size)
+        require(observations.size == local.size && observations.size == generations.size)
     }
+
+    /**
+     * Per row, where it came from: [LOCAL_SOURCE] for a row this device recorded itself, otherwise the import it came
+     * from (a Replace is generation 0, the n-th Merge generation n). Readings of two sources are two phones' readings
+     * (or two files'): they are never one session and never one rate ([Sessions.group]).
+     */
+    val sources: List<Int> = observations.indices.map { if (local[it]) LOCAL_SOURCE else generations[it] }
 
     /** Only the rows this device recorded: what estimates about the device in hand may be computed from. */
     val localObservations: List<Observation>
         get() = observations.filterIndexed { index, _ -> local[index] }
+
+    /** The sessions of the whole history, kept apart wherever the source of the readings changes. */
+    fun sessions(): List<BatterySession> = Sessions.group(observations, sources)
+
+    companion object {
+        const val LOCAL_SOURCE = -1
+    }
 }
 
 class HistoryStore(
@@ -319,38 +360,6 @@ class HistoryStore(
 
     fun retentionDays(): Int = retentionDays(readableDatabase)
 
-    /**
-     * The oldest time the first save after an import may keep (see [record]), or null when no import is waiting for
-     * that save. It is the retention decision the import's own transaction took, so the save that follows cannot
-     * overrule it with a different clock.
-     */
-    private fun pruneFloorMs(db: SQLiteDatabase): Long? =
-        db.rawQuery("SELECT value FROM history_settings WHERE key = '$KEY_PRUNE_FLOOR'", null).use { cursor ->
-            if (cursor.moveToFirst()) cursor.getLong(0) else null
-        }
-
-    /**
-     * Records the retention decision of an import that just wrote its rows. A merge adds to what is stored, so rows an
-     * earlier import (not yet followed by a save) promised to keep are still there and stay protected: the floor only
-     * moves down. A replace deletes every stored row, including those, so its floor stands alone.
-     */
-    private fun protectUntilNextSave(db: SQLiteDatabase, mode: ImportMode, floor: Long) {
-        val pending = if (mode == ImportMode.MERGE) pruneFloorMs(db) else null
-        setPruneFloorMs(db, if (pending != null) minOf(pending, floor) else floor)
-    }
-
-    private fun setPruneFloorMs(db: SQLiteDatabase, time: Long) {
-        val values = ContentValues().apply {
-            put("key", KEY_PRUNE_FLOOR)
-            put("value", time)
-        }
-        check(db.insertWithOnConflict("history_settings", null, values, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
-    }
-
-    private fun forgetPruneFloor(db: SQLiteDatabase) {
-        db.delete("history_settings", "key = ?", arrayOf(KEY_PRUNE_FLOOR))
-    }
-
     fun setRetentionDays(days: Int, now: Long = System.currentTimeMillis()) {
         require(days in RETENTION_OPTIONS)
         val db = writableDatabase
@@ -432,14 +441,12 @@ class HistoryStore(
                     r.voltage?.let { put("voltage_mv", it) }
                 }
                 db.insertWithOnConflict("samples", null, values, SQLiteDatabase.CONFLICT_REPLACE)
-                // The first save after an import keeps what the import's own transaction decided to keep, even if this
-                // reading's clock has moved on since; every later save prunes by its own time as usual.
-                val floor = pruneFloorMs(db)
-                if (floor != null) forgetPruneFloor(db)
+                // Every save prunes by its own time. An import keeps only rows that stay inside the window for
+                // [ImportPlanner.RESTORE_GRACE_MS] after it (see [ImportPlanner.plan]), so nothing an import reported as
+                // restored depends on how many saves have happened since.
                 // Guard against clock forward jumps (> 365 days) wiping historical data.
                 if (!suspiciousForwardJump) {
-                    val cutoff = r.time - retentionDays(db) * DAY_MS
-                    db.delete("samples", "time < ?", arrayOf((if (floor != null) minOf(cutoff, floor) else cutoff).toString()))
+                    db.delete("samples", "time < ?", arrayOf((r.time - retentionDays(db) * DAY_MS).toString()))
                 }
                 // Over the cap, the newest import generation goes first (oldest row first within it): rows the device
                 // recorded itself, and rows a replace restored, are generation 0 and go last, and rows an earlier merge
@@ -463,7 +470,7 @@ class HistoryStore(
     fun observations(): List<Observation> = readRows(readableDatabase).observations
 
     /** The stored rows and, for each, whether this device recorded it itself (see [StoredRows.localObservations]). */
-    fun storedRows(): StoredRows = readRows(readableDatabase).let { StoredRows(it.observations, it.local) }
+    fun storedRows(): StoredRows = readRows(readableDatabase).let { StoredRows(it.observations, it.local, it.generations) }
 
     private class RowSet(val observations: List<Observation>, val generations: List<Int>, val local: List<Boolean>)
 
@@ -561,9 +568,6 @@ class HistoryStore(
                     else -> StoredOrigin(stored.generations[nextExisting], stored.local[nextExisting++])
                 }
             }
-            // The first save after this import keeps what this transaction decided to keep (see [record]), and with a
-            // merge also what an earlier import still waiting for that save decided to keep.
-            protectUntilNextSave(db, mode, plan.survivalFloorMs)
             db.delete("samples", null, null)
             insertSamples(db, plan.samples, rows)
             afterWritesInTransaction?.invoke()
@@ -606,7 +610,6 @@ class HistoryStore(
         db.beginTransaction()
         try {
             db.delete("samples", null, null)
-            forgetPruneFloor(db)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -644,7 +647,6 @@ class HistoryStore(
         const val BUSY_TIMEOUT_MS = 5000
         const val DAY_MS = 24 * 60 * 60_000L
         const val MAX_FORWARD_JUMP_MS = 365L * DAY_MS
-        private const val KEY_PRUNE_FLOOR = "import_prune_floor_ms"
         val RETENTION_OPTIONS = listOf(7, 30, 90)
 
         @Volatile
