@@ -1267,25 +1267,37 @@ class UiAuditScreenshotTest {
         val label = activity.getString(labelId)
         val named = show(label, scroll = true, asDescription = true)
         assertEquals(label, named.contentDescription.toString())
-        fun bar(): AccessibilityNodeInfo {
-            val over = bounds(show(label, asDescription = true))
-            return nodes().firstOrNull {
-                it.isVisibleToUser && it.className == "android.widget.SeekBar" && Rect.intersects(bounds(it), over)
-            } ?: error("No SeekBar over the slider '$label' at ${over.flattenToString()}")
+        /** The SeekBar over the name node, from one fresh read of the tree; null while either is missing. */
+        fun seekBar(): AccessibilityNodeInfo? {
+            val all = nodes().filter { it.isVisibleToUser }
+            val over = all.firstOrNull { it.contentDescription?.toString() == label }?.let(::bounds) ?: return null
+            return all.firstOrNull { it.className == "android.widget.SeekBar" && Rect.intersects(bounds(it), over) }
         }
-        val slider = bar()
+        val slider = requireNotNull(seekBar()) { "No SeekBar over the slider '$label'" }
         assertEquals("State of the SeekBar over '$label'", before, slider.stateDescription?.toString())
         assertNotNull("The SeekBar over '$label' has no range", slider.rangeInfo)
         capture(name)
-        assertTrue(
-            "Could not adjust $label using its accessibility action",
-            slider.performAction(
-                AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
-                Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, progress) },
-            ),
-        )
-        idle()
-        await("The slider '$label' did not report $after") { runCatching { bar().stateDescription?.toString() == after }.getOrDefault(false) }
+        // The action is posted to the main thread and answers at once. If the value has not moved after
+        // two seconds the action is sent again to a fresh node; a slider that ignores it fails both times.
+        var reported: String? = null
+        for (attempt in 1..2) {
+            val target = requireNotNull(seekBar()) { "The SeekBar over '$label' is gone" }
+            assertTrue(
+                "Could not adjust $label using its accessibility action",
+                target.performAction(
+                    AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
+                    Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, progress) },
+                ),
+            )
+            val settled = runCatching {
+                await("", timeoutMs = if (attempt == 1) 2_500L else 5_000L) {
+                    reported = seekBar()?.stateDescription?.toString()
+                    reported == after
+                }
+            }.isSuccess
+            if (settled) return
+        }
+        error("The slider '$label' reports '$reported' instead of '$after' after two set-progress actions")
     }
 
     private fun captureAfter(
