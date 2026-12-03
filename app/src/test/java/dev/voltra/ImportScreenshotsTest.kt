@@ -98,7 +98,7 @@ class ImportScreenshotsTest(
         directory = File(requireNotNull(target)).also { it.mkdirs() }
         previousLocale = Locale.getDefault()
         previousZone = TimeZone.getDefault()
-        RuntimeEnvironment.setQualifiers("+$language+${if (dark) "night" else "notnight"}")
+        RuntimeEnvironment.setQualifiers("+$language-${if (dark) "night" else "notnight"}")
         RuntimeEnvironment.setFontScale(fontScale)
         Locale.setDefault(Locale.forLanguageTag(language))
         TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
