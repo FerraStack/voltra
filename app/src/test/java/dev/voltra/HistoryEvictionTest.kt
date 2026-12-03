@@ -161,6 +161,79 @@ class HistoryEvictionTest {
         assertEquals(listOf(50, 51), withMerge.takeLast(2).map { it.level })
     }
 
+    private fun HistoryStore.seedLocalRows(count: Int, firstTime: Long) {
+        writableDatabase.beginTransaction()
+        try {
+            writableDatabase.compileStatement("INSERT INTO samples(time,level,plugged,charging) VALUES (?, 5, 0, 0)").use { statement ->
+                for (i in 0 until count) {
+                    statement.clearBindings()
+                    statement.bindLong(1, firstTime + i * minute)
+                    statement.executeInsert()
+                }
+            }
+            writableDatabase.setTransactionSuccessful()
+        } finally {
+            writableDatabase.endTransaction()
+        }
+    }
+
+    /**
+     * The near-cap case of the review: 19,997 stored rows, one older row from source A and one newer row from source
+     * B merged in, then two saves (the first fills the table, the second evicts one row).
+     */
+    @Test
+    fun withinOneMergeTheOldestRowGoesFirstWhateverItsSourceAndStoredRowsAndSourcesStayApart() {
+        HistoryStore(context, dbName).use { store ->
+            store.seedLocalRows(19_997, now - 20 * day)
+            val storedBefore = store.observations()
+            assertEquals(19_997, storedBefore.size)
+            val olderFromA = obs(now - 5 * day, 71)
+            val newerFromB = obs(now - 4 * day, 72)
+            val result = store.importSamples(listOf(olderFromA, newerFromB), 30, now, sources = listOf(0, 1))
+            assertEquals(2, result.stored)
+            assertEquals(ImportPlanner.CAPACITY, result.totalAfter)
+            // One merge is one eviction generation; the two sources are told apart by their origin, not by generation.
+            assertEquals(
+                listOf(1 to 0, 1 to -1),
+                origins(store).takeLast(2),
+            )
+            val merged = store.storedRows()
+            val sourceOfA = merged.sources[merged.observations.indexOf(olderFromA)]
+            val sourceOfB = merged.sources[merged.observations.indexOf(newerFromB)]
+            assertTrue("the rows of two sources of one merge are two sources", sourceOfA != sourceOfB)
+            assertTrue("a merged row is never a local row", sourceOfA != StoredRows.LOCAL_SOURCE && sourceOfB != StoredRows.LOCAL_SOURCE)
+
+            store.record(reading(now, 50))
+            assertEquals("the first save fills the table", HistoryStore.MAX_SAMPLES, store.observations().size)
+            assertTrue(olderFromA in store.observations())
+            store.record(reading(now + 10 * minute, 51))
+
+            val after = store.observations()
+            assertEquals(HistoryStore.MAX_SAMPLES, after.size)
+            assertTrue("the oldest merged row went first, although its source was numbered before the other's", olderFromA !in after)
+            assertTrue("the newer merged row is still there", newerFromB in after)
+            assertEquals("every row stored before the merge is protected", storedBefore, after.filter { it.level == 5 })
+            assertEquals(listOf(50, 51), after.takeLast(2).map { it.level })
+            val sourcesAfter = store.storedRows().sources
+            assertEquals(StoredRows.LOCAL_SOURCE, sourcesAfter[after.indexOf(storedBefore.first())])
+            assertTrue(sourcesAfter[after.indexOf(newerFromB)] != StoredRows.LOCAL_SOURCE)
+        }
+    }
+
+    @Test
+    fun sourcesOfDifferentMergesStayApartEvenWhenTheFileCalledThemTheSame() {
+        HistoryStore(context, dbName).use { store ->
+            val first = listOf(obs(now - 5 * day, 61), obs(now - 5 * day + minute, 62))
+            val second = listOf(obs(now - 4 * day, 63), obs(now - 4 * day + minute, 64))
+            store.importSamples(first, 30, now, sources = listOf(0, 1))
+            store.importSamples(second, 30, now, sources = listOf(0, 1))
+            val stored = store.storedRows()
+            assertEquals(listOf(61, 62, 63, 64), stored.observations.map { it.level })
+            assertEquals("four sources: two per merge", 4, stored.sources.toSet().size)
+            assertEquals(listOf(1 to 0, 1 to -1, 2 to 0, 2 to -1), origins(store))
+        }
+    }
+
     @Test
     fun withNothingImportedTheRecorderStillEvictsTheOldestRowFirst() {
         HistoryStore(context, dbName).use { store ->

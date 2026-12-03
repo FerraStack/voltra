@@ -1153,18 +1153,19 @@ class HistoryImportTest {
     }
 
     @Test
-    fun aMergeNumbersEachSourceOfItsFileAfterTheGenerationsAlreadyStored() {
+    fun aMergeTagsEachSourceOfItsFileAndNumbersTheMergeAfterTheGenerationsAlreadyStored() {
         HistoryStore(context, dbName).use { store ->
             val first = listOf(obs(now - 5 * day, 61, plain = true), obs(now - 4 * day, 62, plain = true))
             store.importSamples(first, 30, now, sources = listOf(3, 8))
             val second = listOf(obs(now - 3 * day, 63, plain = true), obs(now - 2 * day, 64, plain = true), obs(now - day, 65, plain = true))
             store.importSamples(second, 30, now, sources = listOf(5, 5, 9))
-            val generations = store.readableDatabase.rawQuery("SELECT level, imported, local FROM samples ORDER BY id", null).use { c ->
+            val origins = store.readableDatabase.rawQuery("SELECT level, imported, local FROM samples ORDER BY id", null).use { c ->
                 generateSequence { if (c.moveToNext()) Triple(c.getInt(0), c.getInt(1), c.getInt(2)) else null }.toList()
             }
             assertEquals(
-                listOf(Triple(61, 1, 0), Triple(62, 2, 0), Triple(63, 3, 0), Triple(64, 3, 0), Triple(65, 4, 0)),
-                generations,
+                // One generation per merge (the recorder's eviction priority); the source of the file is the origin tag.
+                listOf(Triple(61, 1, 0), Triple(62, 1, -1), Triple(63, 2, 0), Triple(64, 2, 0), Triple(65, 2, -1)),
+                origins,
             )
         }
     }

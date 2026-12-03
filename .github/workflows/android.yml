@@ -280,21 +280,22 @@ jobs:
           -Pvoltra.screenshotDir=build/voltra-screenshots
           --stacktrace --console=plain
 
-      # Eight cases, each with at least twelve frames: appearance, history idle / reading / committing, one page or
+      # Eight cases, each with at least fourteen frames: appearance, history idle / reading / committing, one page or
       # more and one whole-dialog frame for each of the two dialogs (the test itself fails unless every dialog line was
-      # shown whole), and four message frames.
+      # shown whole), four message frames, the refused preview (nothing to add) and the over-cap preview.
       - name: Check that every frame was written
         run: |
           count=$(find app/build/voltra-screenshots -name '*.png' | wc -l)
           echo "frames: $count"
-          test "$count" -ge 96
+          test "$count" -ge 112
           for case in en-light-font100 en-light-font130 en-dark-font100 en-dark-font130 \
                       ru-light-font100 ru-light-font130 ru-dark-font100 ru-dark-font130; do
             for frame in 1-appearance 2-history-and-data 3-history-and-data-reading 4-history-and-data-committing \
                          5-import-preview-page1 6-import-preview-plain-csv-page1 \
                          5-import-preview-whole 6-import-preview-plain-csv-whole \
                          8-snackbar-merged-and-pruned 9-snackbar-provider-busy \
-                         10-snackbar-readers-busy 11-snackbar-refused-corrupt; do
+                         10-snackbar-readers-busy 11-snackbar-refused-corrupt \
+                         12-import-refused-nothing-to-add 13-import-preview-over-cap-page1; do
               test -f "app/build/voltra-screenshots/$frame-$case.png"
             done
           done

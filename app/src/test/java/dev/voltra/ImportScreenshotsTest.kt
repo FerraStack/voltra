@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasScrollAction
@@ -312,6 +313,70 @@ class ImportScreenshotsTest(
         captureWhole(
             "6-import-preview-plain-csv",
             string(R.string.dialog_import_range, legacy.sampleCount, Formatters.date(legacy.firstMs), Formatters.date(legacy.lastMs)),
+        )
+    }
+
+    /**
+     * The two states of the preview that the sample file does not reach: a file whose every row retention refuses
+     * (nothing to add: Merge is disabled and Cancel is the way out) and a file that does not fit under the history size
+     * limit (a nonzero over-cap count in the "will not keep" line). The refusal text must be whole on the first screen,
+     * without scrolling, with Merge disabled and Cancel on screen.
+     */
+    @Test
+    fun capturesTheRefusedAndTheOverCapPreview() {
+        launch()
+        val refused = refusedImportPreview(now)
+        val overCap = overCapImportPreview(now)
+        assertEquals("the refused file keeps nothing", 0, refused.merge.stored)
+        assertEquals(refused.sampleCount, refused.merge.outsideRetention)
+        assertEquals(501, overCap.merge.overCap)
+        assertEquals(30, overCap.merge.retentionDays)
+        assertEquals(499, overCap.merge.stored)
+        var showOverCap by mutableStateOf(false)
+        scenario!!.onActivity { activity ->
+            activity.setContent {
+                VoltraTheme(darkTheme = dark) {
+                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                        SettingsScreenForTest(state = VoltraUiState())
+                        ImportDialogs(
+                            preview = if (showOverCap) overCap else refused,
+                            onDismissImport = {},
+                            onConfirm = {},
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // The refusal: every line of the body is whole on the first screen, nothing has been scrolled.
+        val firstLine = string(R.string.dialog_import_range, refused.sampleCount, Formatters.date(refused.firstMs), Formatters.date(refused.lastMs))
+        val scroller = composeRule.onNode(hasScrollAction() and hasAnyDescendant(hasText(firstLine, substring = true)))
+        val body = scroller.fetchSemanticsNode()
+        assertEquals("the refusal body starts unscrolled", 0f, body.config[SemanticsProperties.VerticalScrollAxisRange].value(), 0.5f)
+        assertEquals("range line, nothing-to-add line, will-not-keep line", 3, body.children.size)
+        val top = body.positionInRoot.y
+        val bottom = top + body.size.height
+        body.children.forEachIndexed { index, child ->
+            assertTrue(
+                "refusal line $index lies whole on the first screen",
+                child.positionInRoot.y >= top - 1f && child.positionInRoot.y + child.size.height <= bottom + 1f,
+            )
+        }
+        composeRule.onNodeWithText(string(R.string.dialog_import_nothing)).assertIsDisplayed()
+        composeRule.onNodeWithText(string(R.string.dialog_import_merge_not_kept, 0, refused.merge.outsideRetention, refused.merge.retentionDays, 0)).assertIsDisplayed()
+        composeRule.onNodeWithText(string(R.string.action_merge)).assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithText(string(R.string.action_cancel)).assertIsDisplayed().assertIsEnabled()
+        frame("12-import-refused-nothing-to-add")
+
+        // A nonzero over-cap count: the line that names it is shown whole, Merge is enabled.
+        showOverCap = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(string(R.string.dialog_import_merge_not_kept, 0, 0, 30, 501)).assertExists()
+        composeRule.onNodeWithText(string(R.string.action_merge)).assertIsEnabled()
+        capturePages(
+            "13-import-preview-over-cap",
+            string(R.string.dialog_import_range, overCap.sampleCount, Formatters.date(overCap.firstMs), Formatters.date(overCap.lastMs)),
         )
     }
 

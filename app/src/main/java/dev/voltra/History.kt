@@ -231,20 +231,20 @@ object Sessions {
 class StoredRows(
     val observations: List<Observation>,
     private val local: List<Boolean>,
-    /** Per row, the import generation that added it (0 for a row this device recorded). */
-    generations: List<Int> = List(observations.size) { 0 },
+    /** Per row, a label of the source of a file that added it: equal for two rows exactly when one source of one merge added both. */
+    importSources: List<Int> = List(observations.size) { 0 },
 ) {
     init {
-        require(observations.size == local.size && observations.size == generations.size)
+        require(observations.size == local.size && observations.size == importSources.size)
     }
 
     /**
      * Per row, where it came from: [LOCAL_SOURCE] for a row this device recorded itself, otherwise the import
-     * generation it came from (see [HistoryStore.importSamples]: a merge numbers each source its file names with a
-     * generation of its own). Readings of two sources are two phones' readings (or two files'): they are never one
+     * source of a merge it came from (see [HistoryStore.importSamples]: a merge tags each source its file names with an
+     * origin of its own). Readings of two sources are two phones' readings (or two files'): they are never one
      * session and never one rate ([Sessions.group]).
      */
-    val sources: List<Int> = observations.indices.map { if (local[it]) LOCAL_SOURCE else generations[it] }
+    val sources: List<Int> = observations.indices.map { if (local[it]) LOCAL_SOURCE else importSources[it] }
 
     /** Only the rows this device recorded: what estimates about the device in hand may be computed from. */
     val localObservations: List<Observation>
@@ -448,11 +448,13 @@ class HistoryStore(
                 if (!suspiciousForwardJump) {
                     db.delete("samples", "time < ?", arrayOf((r.time - retentionDays(db) * DAY_MS).toString()))
                 }
-                // Over the cap, the newest import generation goes first (oldest row first within it): rows the device
-                // recorded itself are generation 0 and go last, and rows an earlier merge added go after the rows the
-                // current merge added. So no merge can push a row that was already stored out earlier than it would
-                // have gone without that merge. The lookup is served by [EVICTION_INDEX_SQL]: with nothing imported
-                // this is the base behaviour (lowest id first) at the cost of one index probe.
+                // Over the cap, the newest merge goes first (oldest row first within it, whichever source of the file
+                // it came from): rows the device recorded itself are generation 0 and go last, and rows an earlier
+                // merge added go after the rows the current merge added. So no merge can push a row that was already
+                // stored out earlier than it would have gone without that merge. The generation is only this
+                // priority; which source of a file a row came from is the separate `local` origin tag. The lookup is
+                // served by [EVICTION_INDEX_SQL]: with nothing imported this is the base behaviour (lowest id first)
+                // at the cost of one index probe.
                 val excess = DatabaseUtils.queryNumEntries(db, "samples") - MAX_SAMPLES
                 if (excess > 0) {
                     db.execSQL(
@@ -470,27 +472,49 @@ class HistoryStore(
     fun observations(): List<Observation> = readRows(readableDatabase).observations
 
     /** The stored rows and, for each, whether this device recorded it itself (see [StoredRows.localObservations]). */
-    fun storedRows(): StoredRows = readRows(readableDatabase).let { StoredRows(it.observations, it.local, it.generations) }
+    fun storedRows(): StoredRows = readRows(readableDatabase).let { StoredRows(it.observations, it.local, it.importSources) }
 
-    private class RowSet(val observations: List<Observation>, val generations: List<Int>, val local: List<Boolean>)
+    /**
+     * [generations]: the eviction priority of each row (see [record]). [origins]: the raw `local` tag of each row.
+     * [local]: whether this device recorded the row. [importSources]: for a row a file added, a label that is equal
+     * for two rows exactly when they come from the same source of the same merge (labels are dense and only meaningful
+     * within this read).
+     */
+    private class RowSet(
+        val observations: List<Observation>,
+        val generations: List<Int>,
+        val origins: List<Int>,
+        val local: List<Boolean>,
+        val importSources: List<Int>,
+    )
 
     /**
      * The stored rows in insertion order. For each: the eviction generation that added it (0 for a row the device
-     * recorded, higher for a row a merge added; see [record]'s cap eviction), and whether this device recorded it
-     * itself.
+     * recorded, higher for a row a merge added, the same for every source of one merge; see [record]'s cap eviction),
+     * whether this device recorded it itself, and which source of a merge added it. The last two are read from the
+     * `local` column: [LOCAL_ORIGIN] for a row this device recorded, otherwise `-n` for the n-th source (0-based) of
+     * the file that added the row. A database an earlier build merged into has 0 in every imported row, and its
+     * sources were numbered as generations of their own, so rows of two of its sources still differ by generation.
      */
     private fun readRows(db: SQLiteDatabase): RowSet {
         val result = mutableListOf<Observation>()
         val imported = mutableListOf<Int>()
+        val origins = mutableListOf<Int>()
         val local = mutableListOf<Boolean>()
+        val importSources = mutableListOf<Int>()
+        val labels = HashMap<Pair<Int, Int>, Int>()
         db.rawQuery(
             "SELECT time,level,plugged,charging,counter,temperature,screen_on,plug_type,current_ua,voltage_mv,imported,local " +
                 "FROM (SELECT * FROM samples ORDER BY id DESC LIMIT $MAX_SAMPLES) ORDER BY id",
             null,
         ).use { c ->
             while (c.moveToNext()) {
-                imported.add(c.getInt(10))
-                local.add(c.getInt(11) != 0)
+                val generation = c.getInt(10)
+                val origin = c.getInt(11)
+                imported.add(generation)
+                origins.add(origin)
+                local.add(origin == LOCAL_ORIGIN)
+                importSources.add(labels.getOrPut(generation to origin) { labels.size })
                 result.add(
                     Observation(
                         time = c.getLong(0),
@@ -507,7 +531,7 @@ class HistoryStore(
                 )
             }
         }
-        return RowSet(result, imported, local)
+        return RowSet(result, imported, origins, local, importSources)
     }
 
     /**
@@ -519,8 +543,9 @@ class HistoryStore(
      * retention setting stay as they were.
      *
      * [sources] says which source of the file each sample comes from ([BackupContents.sources]; null: all one). Every
-     * source a merge adds gets an import generation of its own, so the rows of two phones never become one session,
-     * however they were woven together.
+     * source a merge adds gets an origin tag of its own, so the rows of two phones never become one session, however
+     * they were woven together. All rows of one merge share one import generation, which is what the recorder ranks
+     * eviction by: the oldest row the merge added goes first, whichever source it came from.
      */
     fun importSamples(
         samples: List<Observation>,
@@ -553,19 +578,20 @@ class HistoryStore(
                 }
                 check(db.insertWithOnConflict("history_settings", null, values, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
             }
-            // A merge gives the rows it adds the next generation numbers and leaves every stored row's generation and
-            // origin as they were: the recorder evicts the newest generation first, so rows already on the device
-            // always rank ahead of the rows this merge adds. The rows of one source of the file share a generation and
-            // the rows of different sources never do (numbered in the order the sources first appear), so the sources
-            // stay apart afterwards ([StoredRows.sources]). No row from a file is a row this device recorded itself.
+            // A merge gives every row it adds the next generation number and leaves every stored row's generation and
+            // origin as they were: the recorder evicts the newest generation first (oldest row first within it), so
+            // rows already on the device always rank ahead of the rows this merge adds, and within the merge the
+            // oldest row goes first. Which source of the file a row came from is a different question, kept in the
+            // origin tag (numbered in the order the sources first appear), so the sources stay apart afterwards
+            // ([StoredRows.sources]). No row from a file is a row this device recorded itself.
             val generation = (stored.generations.maxOrNull() ?: 0) + 1
-            val generationOfSource = HashMap<Int, Int>()
+            val sourceNumber = HashMap<Int, Int>()
             var nextExisting = 0
             val rows = plan.fileSources.map { source ->
                 if (source == null) {
-                    StoredOrigin(stored.generations[nextExisting], stored.local[nextExisting++])
+                    StoredOrigin(stored.generations[nextExisting], stored.origins[nextExisting++])
                 } else {
-                    StoredOrigin(generation + generationOfSource.getOrPut(source) { generationOfSource.size }, local = false)
+                    StoredOrigin(generation, -sourceNumber.getOrPut(source) { sourceNumber.size })
                 }
             }
             db.delete("samples", null, null)
@@ -578,7 +604,7 @@ class HistoryStore(
         }
     }
 
-    private class StoredOrigin(val generation: Int, val local: Boolean)
+    private class StoredOrigin(val generation: Int, val origin: Int)
 
     private fun insertSamples(db: SQLiteDatabase, samples: List<Observation>, origins: List<StoredOrigin>) {
         require(samples.size == origins.size)
@@ -589,7 +615,7 @@ class HistoryStore(
             for ((index, s) in samples.withIndex()) {
                 statement.clearBindings()
                 statement.bindLong(11, origins[index].generation.toLong())
-                statement.bindLong(12, if (origins[index].local) 1L else 0L)
+                statement.bindLong(12, origins[index].origin.toLong())
                 statement.bindLong(1, s.time)
                 statement.bindLong(2, s.level.toLong())
                 statement.bindLong(3, if (s.plugged) 1L else 0L)
@@ -630,6 +656,9 @@ class HistoryStore(
 
     companion object {
         const val DEFAULT_DB_NAME = "history.db"
+
+        /** The `local` tag of a row this device recorded itself; a row a file added has `-n` for its n-th source (0-based). */
+        const val LOCAL_ORIGIN = 1
 
         /** Version of the sample columns a backup carries (see `docs/BACKUP_FORMAT.md`); it does not change with [DB_VERSION]. */
         const val SCHEMA_VERSION = 6

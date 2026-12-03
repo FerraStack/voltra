@@ -62,3 +62,41 @@ internal fun sampleImportPreview(now: Long, legacy: Boolean = false): ImportPrev
         .let { if (legacy) it.copy(formatVersion = 0, retentionDays = null) else it }
     return HistoryBackup.preview(contents, local, currentRetentionDays = 30, now = now)
 }
+
+private fun supportObs(time: Long, level: Int) = Observation(
+    time = time,
+    level = level,
+    plugged = false,
+    charging = false,
+    counter = null,
+    temperature = null,
+    screenOn = true,
+    plugType = 0,
+    currentMicroamps = null,
+    voltageMv = 3900,
+)
+
+/**
+ * A preview of a file whose every row is older than the 30-day retention window: the merge keeps nothing (Merge is
+ * disabled) and the dialog says why. 400 samples from 60 to 45 days before [now].
+ */
+internal fun refusedImportPreview(now: Long): ImportPreview {
+    val day = HistoryStore.DAY_MS
+    val file = (0 until 400).map { supportObs(now - 60 * day + it * (15 * day / 400), 20 + it % 80) }
+    val local = (0 until 450).map { supportObs(now - 25 * day + it * 5 * 60_000L, 30 + it % 60) }
+    val contents = BackupContents(1, HistoryStore.SCHEMA_VERSION, "1.0.0", now, 30, file)
+    return HistoryBackup.preview(contents, local, currentRetentionDays = 30, now = now)
+}
+
+/**
+ * A preview whose rows are all inside the window but do not all fit: 19,500 samples are stored, so the merge adds
+ * 499 of the file's 1,000 and counts 501 as over the history size limit.
+ */
+internal fun overCapImportPreview(now: Long): ImportPreview {
+    val day = HistoryStore.DAY_MS
+    val minute = 60_000L
+    val file = (0 until 1_000).map { supportObs(now - 29 * day + it * minute, 20 + it % 80) }
+    val local = (0 until 19_500).map { supportObs(now - 20 * day + it * minute, 30 + it % 60) }
+    val contents = BackupContents(1, HistoryStore.SCHEMA_VERSION, "1.0.0", now, 30, file)
+    return HistoryBackup.preview(contents, local, currentRetentionDays = 30, now = now)
+}
