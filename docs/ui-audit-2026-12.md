@@ -161,7 +161,7 @@ fixture that follows).
 | p06 | History heading and caption whole at the visible scroll position |
 | p07 | Current chart with −1200/−900 mA: high and low ticks whole, and all three ticks within 3 px of the grid lines |
 | p08–p09 | Health "Estimated capacity" card with a known value and with the unavailable dash, each with its hint and without "Measured"; the hint's own Compose layout has no ellipsis and ends at the last character, and at 200% font in English takes more than two lines (so the old two-line cap would cut it), see UI-39 |
-| p10–p11 | The History & Data title is the named anchor, scrolled into view away from the top; the activity is recreated at the same size; before any scroll the page is on the same tab, at the same pixel offset (read from the scroll container) and the anchor is within 2 px of where it was |
+| p10–p11 | The Alerts title is the named anchor, scrolled into view away from the top and away from the page end; the activity is recreated at the same size; before any scroll the page is on the same tab, at the same pixel offset (read from the scroll container) and the anchor is within 2 px of where it was |
 | p12–p14 | Settings scrolled to 137 px (`p12`), rotated to landscape (`p13`) and back (`p14`); the scroll offset is read from the scroll container before any gesture after each rotation, see the coverage note below |
 | p15 | Health capacity chart (two charges: 3800 and 3750 mAh) with its three ticks within 3 px of the grid lines |
 
@@ -200,7 +200,7 @@ node, or the anchor is not shown.
 
 Recreation and rotation coverage, as actually asserted. The same-size recreation (`p10`–`p11`) checks the
 page offset and the named anchor: Compose restores a scroll as a pixel offset, so with an unchanged layout the
-scroll container must read the same offset, and the History & Data title must sit where it did within 2 px;
+scroll container must read the same offset, and the Alerts title must sit where it did within 2 px;
 a reset to the top or any other offset fails it. The rotation check (`p12`–`p14`) does not measure texts and
 does not swipe. The offset is read from the Settings scroll container's own semantics (the value of its
 vertical scroll axis) and set with its own scroll-by action to exactly 137 px. On the real page the test first
@@ -226,6 +226,16 @@ for the known and the unavailable capacity.
   a real launcher (the host check above uses the platform's `AppWidgetHostView` in the app's own window, not a
   launcher); mismatched-theme system starting frames (UI-12); dialogs, notifications and process-death
   restoration. The headless widget measurements do not stand in for launcher or Compose frames.
+- Observed, not investigated: a Settings page that was left at its very end and then recreated came back
+  67 px short in two hosted runs (offset 1396 → 1329 with the scroll range 1396 unchanged afterwards, and
+  1468 → 1401), while a page left away from the end came back exactly where it was. The recreation check
+  therefore uses a section away from both ends; the end case is not covered and is a candidate finding for
+  the first layout of a recreated page.
+- The hosted tests read the accessibility tree only after clearing the connection's node cache: without it
+  the tree returned some nodes at positions and with text from before a scroll next to others from after it
+  (seen on the Settings page at 720×960), and a slider's name and value are exported as two nodes (a View
+  with the name and a SeekBar with the state and range, over the same bounds). TalkBack's reading of that
+  pair is not verified. Positions and text widths come from the Compose semantics tree, not from that cache.
 - Evidence status: see the three kinds listed at the top. Every frame name in the tables above is planned
   until it is in the `voltra-ui-audit` artifact of a green run; the artifact of the run on `1e9797c` holds
   two frames only. The boot-wait test (`.github/scripts/test-wait-for-boot.sh`, including the budget that

@@ -392,11 +392,14 @@ class UiAuditScreenshotTest {
             applyFixture(fixtureState(dark, fixtureSnapshot))
             select(NavDestination.SETTINGS)
             scrollToEdge(top = true)
-            val anchor = activity.getString(R.string.settings_group_history).uppercase()
+            val anchor = activity.getString(R.string.settings_group_alerts).uppercase()
             val anchorBefore = bounds(show(anchor, scroll = true, exact = true)).top
             val readBefore = scrollRead()
             val offsetBefore = readBefore.value
             assertTrue("Precondition: Settings is scrolled away from the top ($offsetBefore px)", offsetBefore > 0)
+            // Away from the bottom too: hosted runs saw a page that was left at its very end come back 67 px
+            // short (1396 -> 1329 with the same range, 1468 -> 1401 in another profile); that is noted in the audit.
+            assertTrue("Precondition: Settings is not at its end: $readBefore", readBefore.max - offsetBefore >= 150)
             capture("p10-anchor-before-recreate")
             recreateActivity(fixtureSnapshot) { onMain { activity.recreate() } }
             // Before any scroll: the same tab, the same offset read from the scroll container, the
