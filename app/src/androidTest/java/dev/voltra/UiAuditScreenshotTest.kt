@@ -1256,48 +1256,36 @@ class UiAuditScreenshotTest {
         idle()
     }
 
+    /**
+     * A threshold slider as the accessibility tree exports it: a name node (the content description,
+     * a plain View) and, over the same bounds, the SeekBar that carries the value as its state
+     * description and takes the set-progress action. Compose exports the two as separate nodes and the
+     * SeekBar has no name of its own, so the name is asserted on the first, the value and the action
+     * on the second. Whether TalkBack reads the two together is not verified here.
+     */
     private fun checkSlider(name: String, labelId: Int, before: String, progress: Float, after: String) {
         val label = activity.getString(labelId)
-        val node = show(label, scroll = true, asDescription = true)
-        assertEquals(label, node.contentDescription.toString())
-        // Say what the tree holds for this label if the state is not there: every node with the name.
-        val named = nodes().filter { it.isVisibleToUser && Rect.intersects(bounds(it), bounds(node)) && bounds(it).height() < 200 }.joinToString("; ") {
-            "${it.className} desc=${it.contentDescription} state=${it.stateDescription} range=${it.rangeInfo} " +
-                "text=${it.text} ${bounds(it).flattenToString()}"
+        val named = show(label, scroll = true, asDescription = true)
+        assertEquals(label, named.contentDescription.toString())
+        fun bar(): AccessibilityNodeInfo {
+            val over = bounds(show(label, asDescription = true))
+            return nodes().firstOrNull {
+                it.isVisibleToUser && it.className == "android.widget.SeekBar" && Rect.intersects(bounds(it), over)
+            } ?: error("No SeekBar over the slider '$label' at ${over.flattenToString()}")
         }
-        assertEquals(
-            "Nodes named '$label': $named; Compose: ${semanticsAround(bounds(node))}",
-            before,
-            node.stateDescription?.toString(),
-        )
+        val slider = bar()
+        assertEquals("State of the SeekBar over '$label'", before, slider.stateDescription?.toString())
+        assertNotNull("The SeekBar over '$label' has no range", slider.rangeInfo)
         capture(name)
         assertTrue(
             "Could not adjust $label using its accessibility action",
-            node.performAction(
+            slider.performAction(
                 AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
                 Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, progress) },
             ),
         )
         idle()
-        assertEquals(after, show(label, asDescription = true).stateDescription?.toString())
-    }
-
-    /** The unmerged Compose semantics of every node that overlaps [box]: what each one says about itself. */
-    private fun semanticsAround(box: Rect): String = readSemantics { all ->
-        all.filter { node ->
-            val origin = node.positionInRoot
-            val left = origin.x + composeOrigin[0]
-            val top = origin.y + composeOrigin[1]
-            left < box.right && left + node.size.width > box.left && top < box.bottom && top + node.size.height > box.top &&
-                node.config.any { entry ->
-                    entry.key.name in setOf("ContentDescription", "StateDescription", "ProgressBarRangeInfo", "Role", "SetProgress")
-                }
-        }.flatMap { node -> listOf(node) + generateSequence(node.parent) { it.parent }.take(3).toList() }
-            .distinctBy { it.id }
-            .joinToString(" | ") { node ->
-                "#${node.id} parent=${node.parent?.id} " +
-                    node.config.joinToString(",") { "${it.key.name}=${it.value}".take(70) }
-            }
+        await("The slider '$label' did not report $after") { runCatching { bar().stateDescription?.toString() == after }.getOrDefault(false) }
     }
 
     private fun captureAfter(
