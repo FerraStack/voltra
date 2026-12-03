@@ -76,37 +76,26 @@ start_emulator() {
 }
 
 # A cold boot without a snapshot can take several minutes on a hosted runner. One deadline covers
-# every attempt, so a stalled emulator costs at most this budget, not one budget per attempt.
+# every attempt, so a stalled emulator costs at most this budget, not one budget per attempt. The wait
+# itself, which caps every adb call by the time left, is tested by test-wait-for-boot.sh.
+# shellcheck source=wait-for-boot.sh
+source "$(dirname "${BASH_SOURCE[0]}")/wait-for-boot.sh"
 boot_deadline=$((SECONDS + 600))
-wait_for_boot() {
-    while ((SECONDS < boot_deadline)); do
-        if ! kill -0 "$emulator_pid" 2>/dev/null; then
-            echo "The emulator process exited before the system booted" >&2
-            return 1
-        fi
-        if [[ $(timeout 10 adb -s "$device" get-state 2>/dev/null || true) == device ]] &&
-            [[ $(timeout 10 adb -s "$device" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true) == 1 ]]; then
-            return 0
-        fi
-        sleep 3
-    done
-    echo "The emulator did not finish booting within the 600 second budget" >&2
-    return 1
-}
 
 booted=
 for attempt in 1 2 3; do
     start_emulator "$attempt"
-    if wait_for_boot; then
+    if wait_for_boot "$device" "$boot_deadline" "$emulator_pid"; then
         booted=yes
         break
     fi
     stop_emulator
     if ((SECONDS >= boot_deadline)); then break; fi
-    adb kill-server || true
-    adb start-server
+    timeout 20 adb kill-server || true
+    timeout 20 adb start-server || true
 done
 if [[ -z $booted ]]; then
+    echo "The emulator did not boot within the 600 second budget" >&2
     exit 1
 fi
 
@@ -152,6 +141,19 @@ for viewport in 360x800 540x900 720x960 800x360; do
     done
 done
 
+# The first read fails in the view model's constructor: held back like every other read, no failure may
+# show, so the failure that the next check sees is the constructor's own.
+adb shell wm size 360x800
+adb shell cmd locale set-app-locales dev.voltra --user 0 --locales en
+adb shell cmd uimode night no
+adb shell settings put system font_scale 1.0
+log="$output/startup-control.log"
+echo "::group::startup-control"
+timeout 120 adb shell am instrument -w -e class dev.voltra.UiAuditScreenshotTest#startupFailureNeedsTheConstructorRead \
+    -e auditStartupControl 1 dev.voltra.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
+grep -Fq 'OK (1 test)' "$log"
+echo "::endgroup::"
+
 # Changed paths on a 360 dp phone: retry, Back, scroll per tab, switch rows, buttons, headings, chart
 # ticks, Health wording and rotation of an open activity, with matching and mismatched app and system themes.
 adb shell wm size 360x800
@@ -173,7 +175,7 @@ for language in en ru; do
             dev.voltra.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
         adb exec-out run-as dev.voltra tar -C files -cf - "ui-audit/$name" | tar -xf - -C "$output"
         grep -Fq 'OK (1 test)' "$log"
-        test "$(find "$output/ui-audit/$name" -name '*.png' | wc -l)" -eq 15
+        test "$(find "$output/ui-audit/$name" -name '*.png' | wc -l)" -eq 16
         echo "::endgroup::"
     done
 done

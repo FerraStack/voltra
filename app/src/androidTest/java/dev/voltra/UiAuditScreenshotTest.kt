@@ -41,6 +41,8 @@ import dev.voltra.ui.theme.VoltraDarkColorScheme
 import dev.voltra.ui.theme.VoltraLightColorScheme
 import java.io.File
 import java.io.IOException
+import java.text.DateFormat
+import java.util.Date
 import java.util.TimeZone
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -163,13 +165,22 @@ class UiAuditScreenshotTest {
         val previousZone = TimeZone.getDefault()
         TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
         frames = File(target.filesDir, "ui-audit/$profile").apply { mkdirs() }
-        // The failure is configured before the activity, and so its view model, exists: the refresh
-        // that the view model's constructor starts is the first read, and it is the one that fails.
-        val reads = AtomicInteger()
+        // Both sources are configured before the activity, and so its view model, exists. The one read
+        // that the constructor starts fails at once. Every later read (the activity's refresh on resume,
+        // Retry) is held back until the test releases it, and then fails too, so the failure that the
+        // test sees before the release can only have come from the constructor's own read.
+        val startupReads = AtomicInteger()
+        val laterReads = AtomicInteger()
+        val release = CountDownLatch(1)
         defaultSource = { BatteryRepository.getInstance(target).snapshot() }
         VoltraViewModel.startupSource = {
-            reads.incrementAndGet()
+            startupReads.incrementAndGet()
             throw IOException("Controlled first read failure")
+        }
+        VoltraViewModel.laterSource = {
+            laterReads.incrementAndGet()
+            check(release.await(60, TimeUnit.SECONDS)) { "The held read was never released" }
+            throw IOException("Controlled later read failure")
         }
         try {
             activity = runner.startActivitySync(
@@ -177,6 +188,7 @@ class UiAuditScreenshotTest {
             ) as MainActivity
         } finally {
             VoltraViewModel.startupSource = null
+            VoltraViewModel.laterSource = null
         }
         try {
             val dark = args.getString("auditTheme") == "dark"
@@ -194,13 +206,15 @@ class UiAuditScreenshotTest {
 
             // The view model's own first read failed; nothing here clears or assigns the state. Then
             // the real Retry button: once while the read still fails, and once after it succeeds.
-            await("The view model's first read did not fail") { states.value.loadFailed }
+            await("The constructor's first read did not fail the first load") { states.value.loadFailed }
+            assertEquals("The constructor read more or less than once", 1, startupReads.get())
+            assertEquals("A later read was released before the constructor's failure was shown", 1L, release.count)
             assertNull("A failed first read left a snapshot", states.value.snapshot)
-            assertTrue("The first read never ran", reads.get() >= 1)
             captureAfter("p00-retry-failed", loadFailed)
-            val readsBeforeRetry = reads.get()
+            release.countDown()
+            val readsBeforeRetry = laterReads.get()
             tapText(retry, exact = true)
-            await("The retry did not read again") { reads.get() > readsBeforeRetry && !states.value.isRefreshing }
+            await("The retry did not read again") { laterReads.get() > readsBeforeRetry && !states.value.isRefreshing }
             assertTrue(
                 "A failed retry cleared the failure",
                 states.value.loadFailed && states.value.snapshot == null,
@@ -371,30 +385,54 @@ class UiAuditScreenshotTest {
             )
             capture("p11-anchor-after-recreate")
 
-            // Rotate the open activity: the view model survives, and so do the tab and a nonzero scroll.
-            // The layout changes size, so a pixel offset points at other content and no anchor is
-            // promised; what must not happen is a reset to the top or to another tab.
-            val firstSection = activity.getString(R.string.settings_group_battery).uppercase()
-            scrollToEdge(top = false)
-            show(clearLabel, scroll = true, exact = true)
-            assertFalse("Precondition: the first section is scrolled out", isShown(firstSection, exact = true))
+            // Rotate the open activity. Compose restores the scroll as a pixel offset and the view model
+            // survives, so with no gesture after a rotation the offset must be exactly what it was, in
+            // both directions, even though the layout changes size. The offset is measured from the texts
+            // that are on screen both at the top and now, before the first gesture after each rotation,
+            // so a reset to the top and a jump to another nonzero offset both fail.
+            val portraitTop = scrollToTopTexts()
             recreateActivity(fixtureSnapshot) {
                 assertTrue("Could not rotate the display", automation.setRotation(UiAutomation.ROTATION_FREEZE_90))
             }
             awaitOrientation(Configuration.ORIENTATION_LANDSCAPE)
             assertEquals(NavDestination.SETTINGS, states.value.selectedTab)
-            assertTrue("Rotation to landscape reset Settings to the top", scrolledFromTop())
-            assertFalse("Rotation to landscape reset Settings to the top", isShown(firstSection, exact = true))
-            capture("p12-rotated-landscape")
-            scrollToEdge(top = false)
-            assertFalse("Precondition: the first section is scrolled out", isShown(firstSection, exact = true))
+            val landscapeTop = scrollToTopTexts()
             recreateActivity(fixtureSnapshot) {
                 assertTrue("Could not rotate the display", automation.setRotation(UiAutomation.ROTATION_FREEZE_0))
             }
             awaitOrientation(Configuration.ORIENTATION_PORTRAIT)
             assertEquals(NavDestination.SETTINGS, states.value.selectedTab)
-            assertTrue("Rotation to portrait reset Settings to the top", scrolledFromTop())
-            capture("p13-rotated-portrait")
+            // A short scroll, so that texts of the top of the page stay on screen in the landscape layout too.
+            val portraitViewport = requireNotNull(scrollViewport())
+            swipe(portraitViewport, up = false, smallStep = true)
+            idle()
+            val scrolled = offsetFrom(portraitTop)
+            assertTrue("Precondition: Settings is scrolled by $scrolled px", scrolled in 40..220)
+            assertTrue("The check cannot tell a restored offset from a wrong one", !restoresOffset(scrolled, 0) &&
+                !restoresOffset(scrolled, scrolled + 3) && !restoresOffset(scrolled, scrolled * 2) && restoresOffset(scrolled, scrolled))
+            capture("p12-before-rotation")
+            recreateActivity(fixtureSnapshot) {
+                assertTrue("Could not rotate the display", automation.setRotation(UiAutomation.ROTATION_FREEZE_90))
+            }
+            awaitOrientation(Configuration.ORIENTATION_LANDSCAPE)
+            assertEquals(NavDestination.SETTINGS, states.value.selectedTab)
+            val inLandscape = offsetFrom(landscapeTop)
+            assertTrue(
+                "Rotation to landscape changed the Settings scroll from $scrolled px to $inLandscape px",
+                restoresOffset(scrolled, inLandscape),
+            )
+            capture("p13-rotated-landscape")
+            recreateActivity(fixtureSnapshot) {
+                assertTrue("Could not rotate the display", automation.setRotation(UiAutomation.ROTATION_FREEZE_0))
+            }
+            awaitOrientation(Configuration.ORIENTATION_PORTRAIT)
+            assertEquals(NavDestination.SETTINGS, states.value.selectedTab)
+            val backInPortrait = offsetFrom(portraitTop)
+            assertTrue(
+                "Rotation back to portrait changed the Settings scroll from $scrolled px to $backInPortrait px",
+                restoresOffset(scrolled, backInPortrait),
+            )
+            capture("p14-rotated-portrait")
 
             // The capacity chart needs two qualifying charges; its ticks sit on its grid lines.
             applyFixture(fixtureState(dark, fixture(charges = true)))
@@ -409,8 +447,9 @@ class UiAuditScreenshotTest {
             show(capacityChart, scroll = true, asDescription = true)
             for (tick in capacityTicks) show(tick, exact = true)
             assertTicksOnGrid(show(capacityChart, asDescription = true), capacityTicks)
-            capture("p14-health-capacity-chart")
+            capture("p15-health-capacity-chart")
         } finally {
+            release.countDown()
             automation.setRotation(UiAutomation.ROTATION_FREEZE_0)
             onMain { activity.finish() }
             TimeZone.setDefault(previousZone)
@@ -418,11 +457,56 @@ class UiAuditScreenshotTest {
     }
 
     /**
+     * Control for the startup check above: when the constructor's own read is held back like every
+     * other read, no failure may appear, so the failure seen there is the constructor's read and not
+     * the activity's refresh on resume. Releasing the held reads then produces the failure.
+     */
+    @Test
+    fun startupFailureNeedsTheConstructorRead() {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("auditStartupControl") == "1")
+        val target = runner.targetContext
+        val started = AtomicInteger()
+        val release = CountDownLatch(1)
+        val held: () -> BatterySnapshot = {
+            started.incrementAndGet()
+            check(release.await(60, TimeUnit.SECONDS)) { "The held read was never released" }
+            throw IOException("Controlled read failure")
+        }
+        VoltraViewModel.startupSource = held
+        VoltraViewModel.laterSource = held
+        try {
+            activity = runner.startActivitySync(
+                Intent(target, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            ) as MainActivity
+        } finally {
+            VoltraViewModel.startupSource = null
+            VoltraViewModel.laterSource = null
+        }
+        try {
+            attach()
+            await("The held reads did not start") { started.get() >= 1 }
+            val deadline = SystemClock.uptimeMillis() + 3_000L
+            while (SystemClock.uptimeMillis() < deadline) {
+                assertFalse("A failure appeared while every read was held", states.value.loadFailed)
+                idle()
+            }
+            release.countDown()
+            await("Releasing the held reads did not fail the first load") { states.value.loadFailed }
+        } finally {
+            release.countDown()
+            onMain { activity.finish() }
+        }
+    }
+
+    /**
      * The live widget in a real [AppWidgetHostView]. One instance reports two launcher configurations,
      * 180x110 dp and 260x80 dp, through the host's own size API, and the views the provider submitted
      * through the production [BatteryWidget.update] path are what the host selects from. The host view is
-     * resized between the two and the device is rotated; the 180x110 area must show the temperature and
-     * the health estimate, and the 260x80 area must show the compact line without them. Needs the bind
+     * resized between the two and the device is rotated. The provider must receive exactly those two
+     * sizes (the host deducts its default padding, which the test measures and adds back), the card must
+     * be that size, the 180x110 card must show the whole detail line with temperature and health estimate,
+     * and the 260x80 card exactly the compact line without them. Needs the bind
      * permission that the CI script grants to the app. The light/dark theme is the system theme.
      */
     @Test
@@ -455,6 +539,9 @@ class UiAuditScreenshotTest {
             )
             host.startListening()
             val hostView = host.createView(target, widgetId, requireNotNull(manager.getAppWidgetInfo(widgetId)))
+            // The named launcher content areas. A host view subtracts its default padding from every size
+            // it reports and from the area it selects a view for, so the sizes asked for are measured
+            // against what the provider receives, and the host view is made larger by that padding.
             val large = SizeF(180f, 110f)
             val compact = SizeF(260f, 80f)
             val density = activity.resources.displayMetrics.density
@@ -463,9 +550,32 @@ class UiAuditScreenshotTest {
                 addView(hostView, FrameLayout.LayoutParams(1, 1, Gravity.CENTER))
             }
             container = frame
+            fun reportedSizes(): List<SizeF> =
+                manager.getAppWidgetOptions(widgetId)
+                    .getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES).orEmpty()
+            fun report(sizes: List<SizeF>) = onMain { hostView.updateAppWidgetSize(Bundle(), sizes) }
+            report(listOf(large, compact))
+            val probe = reportedSizes()
+            assertEquals("The host sizes did not reach the widget options: $probe", 2, probe.size)
+            val padX = large.width - probe[0].width
+            val padY = large.height - probe[0].height
+            assertTrue("The host reported a larger area than it was given: $padX x $padY", padX >= 0f && padY >= 0f)
+            // Ask again with the padding added back: the provider must now receive exactly the named sizes.
+            report(listOf(SizeF(large.width + padX, large.height + padY), SizeF(compact.width + padX, compact.height + padY)))
+            fun assertProviderSizes(step: String) {
+                val reported = reportedSizes()
+                assertEquals("$step: the provider got $reported", 2, reported.size)
+                for ((named, got) in listOf(large, compact).zip(reported)) {
+                    assertTrue(
+                        "$step: the provider got ${got.width}x${got.height} dp instead of ${named.width}x${named.height} dp",
+                        abs(got.width - named.width) <= 0.5f && abs(got.height - named.height) <= 0.5f,
+                    )
+                }
+            }
+            assertProviderSizes("After the host reported both configurations")
             fun resizeHost(size: SizeF) = onMain {
                 hostView.layoutParams = FrameLayout.LayoutParams(
-                    (size.width * density).toInt(), (size.height * density).toInt(), Gravity.CENTER,
+                    ((size.width + padX) * density).toInt(), ((size.height + padY) * density).toInt(), Gravity.CENTER,
                 )
                 hostView.requestLayout()
             }
@@ -477,34 +587,75 @@ class UiAuditScreenshotTest {
             }
             attachToActivity()
             resizeHost(large)
-            // The host reports both configurations of the one instance, as a launcher does per orientation.
-            onMain { hostView.updateAppWidgetSize(Bundle(), listOf(large, compact)) }
-            val reported = manager.getAppWidgetOptions(widgetId)
-                .getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
-            assertEquals("The host sizes did not reach the widget options: $reported", 2, reported?.size)
 
+            val state = target.getString(R.string.state_discharging)
+            val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(reading.time))
             val temperature = target.getString(
                 R.string.widget_temp_label, AppPreferences.temperatureUnit(target).format(target, requireNotNull(reading.temperature)),
             )
             val health = target.getString(R.string.widget_health_label, 94)
-            fun hostedDetail(): String? {
-                var text: String? = null
-                onMain { text = hostView.findViewById<TextView>(R.id.widget_detail)?.text?.toString() }
-                return text
+            val largeDetail = BatteryWidget.detail(state, time, temperature, health)
+            val compactDetail = BatteryWidget.detail(state, time)
+
+            /** What the host view shows right now: the card's own size and the whole rendered detail line. */
+            fun rendered(): HostedDetail? {
+                var result: HostedDetail? = null
+                onMain {
+                    val root = hostView.findViewById<View>(R.id.widget_root)
+                    val detail = hostView.findViewById<TextView>(R.id.widget_detail)
+                    val layout = detail?.layout
+                    if (root != null && layout != null && root.width > 0) {
+                        val visible = Rect()
+                        val shown = detail.getGlobalVisibleRect(visible)
+                        result = HostedDetail(
+                            text = detail.text.toString(),
+                            lines = layout.lineCount,
+                            ellipsized = (0 until layout.lineCount).any { layout.getEllipsisCount(it) > 0 },
+                            clipped = !shown || visible.height() < detail.height || visible.width() < detail.width ||
+                                layout.height > detail.height - detail.compoundPaddingTop - detail.compoundPaddingBottom,
+                            widthDp = root.width / density,
+                            heightDp = root.height / density,
+                        )
+                    }
+                }
+                return result
             }
             // Each poll submits the fixture through the production path, so a refresh that the system
-            // started with the emulator's own reading cannot leave the host on other data.
-            fun awaitDetail(message: String, expectDetail: Boolean) = await(message, timeoutMs = 20_000L) {
-                BatteryWidget.update(target, reading) { 94 }
-                val text = hostedDetail()
-                text != null && (text.contains(temperature) && text.contains(health)) == expectDetail &&
-                    (expectDetail || !(text.contains(temperature) || text.contains(health)))
+            // started with the emulator's own reading cannot leave the host on other data. The wait ends
+            // when the host shows the expected line in a card of the named size; what it shows then is
+            // judged whole, so a clipped or shortened line fails with its actual text and size.
+            fun awaitRendered(step: String, size: SizeF, expected: String, maxLines: Int) {
+                var last: HostedDetail? = null
+                runCatching {
+                    await("", timeoutMs = 20_000L) {
+                        BatteryWidget.update(target, reading) { 94 }
+                        last = rendered()
+                        last?.let {
+                            it.text == expected && abs(it.widthDp - size.width) <= 1f && abs(it.heightDp - size.height) <= 1f
+                        } == true
+                    }
+                }
+                val shown = last ?: error("$step: the host view never rendered the widget")
+                assertEquals("$step: card width in dp", size.width, shown.widthDp, 1f)
+                assertEquals("$step: card height in dp", size.height, shown.heightDp, 1f)
+                assertEquals("$step: the detail line", expected, shown.text)
+                assertTrue("$step: the detail needs ${shown.lines} lines, at most $maxLines are allowed", shown.lines in 1..maxLines)
+                assertFalse("$step: the detail is shortened with an ellipsis: ${shown.text}", shown.ellipsized)
+                assertFalse("$step: the detail is cut by the card: ${shown.text}", shown.clipped)
+                assertProviderSizes(step)
+            }
+            fun awaitLarge(step: String) = awaitRendered(step, large, largeDetail, maxLines = 3)
+            fun awaitCompact(step: String) {
+                awaitRendered(step, compact, compactDetail, maxLines = 1)
+                val shown = requireNotNull(rendered())
+                assertFalse("$step: the compact card shows the temperature", shown.text.contains(temperature))
+                assertFalse("$step: the compact card shows the health estimate", shown.text.contains(health))
             }
 
-            awaitDetail("The 180x110 dp area lost the temperature or the health estimate", expectDetail = true)
+            awaitLarge("180x110 dp before any resize")
             capture("h00-host-180x110")
             resizeHost(compact)
-            awaitDetail("The 260x80 dp area did not switch to the compact line after the resize", expectDetail = false)
+            awaitCompact("260x80 dp after the resize")
             capture("h01-host-resized-260x80")
 
             // Rotation: the new activity hosts the same view, still with both configurations reported.
@@ -514,9 +665,9 @@ class UiAuditScreenshotTest {
             awaitOrientation(Configuration.ORIENTATION_LANDSCAPE)
             attachToActivity()
             resizeHost(compact)
-            awaitDetail("The compact configuration lost its compact line after rotation", expectDetail = false)
+            awaitCompact("260x80 dp after rotating to landscape")
             resizeHost(large)
-            awaitDetail("The 180x110 dp area lost the temperature or the health estimate after rotation", expectDetail = true)
+            awaitLarge("180x110 dp after rotating to landscape")
             capture("h02-host-rotated-landscape")
             recreateActivity(fixtureSnapshot) {
                 assertTrue("Could not rotate the display", automation.setRotation(UiAutomation.ROTATION_FREEZE_0))
@@ -524,9 +675,9 @@ class UiAuditScreenshotTest {
             awaitOrientation(Configuration.ORIENTATION_PORTRAIT)
             attachToActivity()
             resizeHost(large)
-            awaitDetail("The 180x110 dp area lost the temperature or the health estimate after rotating back", expectDetail = true)
+            awaitLarge("180x110 dp after rotating back")
             resizeHost(compact)
-            awaitDetail("The 260x80 dp area did not switch to the compact line after rotating back", expectDetail = false)
+            awaitCompact("260x80 dp after rotating back")
             capture("h03-host-rotated-back")
         } finally {
             automation.setRotation(UiAutomation.ROTATION_FREEZE_0)
@@ -574,6 +725,46 @@ class UiAuditScreenshotTest {
         return area.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD }
     }
 
+    /** Scrolls to the top and returns where every uniquely worded text on screen sits. */
+    private fun scrollToTopTexts(): Map<String, Int> {
+        scrollToEdge(top = true)
+        return visibleTops()
+    }
+
+    /** Top edge of each text that is fully inside the scroll viewport and appears once on screen. */
+    private fun visibleTops(): Map<String, Int> {
+        val all = nodes()
+        val viewport = scrollViewport() ?: error("No scroll area")
+        val counts = HashMap<String, Int>()
+        val tops = HashMap<String, Int>()
+        for (node in all) {
+            if (!node.isVisibleToUser || node.isScrollable) continue
+            val label = (node.text ?: node.contentDescription)?.toString()?.takeIf { it.isNotBlank() && it.length <= 80 } ?: continue
+            val box = bounds(node)
+            if (!viewport.contains(box) || box.height() > viewport.height() / 2) continue
+            counts[label] = (counts[label] ?: 0) + 1
+            tops[label] = box.top
+        }
+        return tops.filterKeys { counts[it] == 1 }
+    }
+
+    /**
+     * How far the page is scrolled from the state [reference] was taken in: every text that is on
+     * screen in both has moved up by the same number of pixels. At least two must be shared, and all that
+     * are shared must agree, or the offset is not measurable and the check fails.
+     */
+    private fun offsetFrom(reference: Map<String, Int>): Int {
+        val now = visibleTops()
+        val moves = reference.keys.filter { it in now }.map { reference.getValue(it) - now.getValue(it) }
+        val mode = moves.groupingBy { it }.eachCount().maxByOrNull { it.value } ?: error("No text is on screen in both states")
+        assertTrue("Fewer than two texts are shared between the states: $moves", moves.size >= 2)
+        assertTrue("The shared texts moved by different amounts: $moves", moves.all { abs(it - mode.key) <= 2 })
+        return mode.key
+    }
+
+    /** A restored scroll offset is the saved one, within the 2 px that rounding allows. */
+    private fun restoresOffset(expected: Int, actual: Int): Boolean = abs(expected - actual) <= 2
+
     private fun scrollViewport(): Rect? =
         nodes().filter { it.isScrollable }.map(::bounds).maxByOrNull { it.height() }?.takeIf { it.height() >= 80 }
 
@@ -593,14 +784,6 @@ class UiAuditScreenshotTest {
             swipe(viewport, up = top, smallStep = false)
         }
         idle()
-    }
-
-    /** True when the text is at least partly inside the scroll viewport, without scrolling. */
-    private fun isShown(text: String, exact: Boolean = false): Boolean {
-        val all = nodes()
-        val match = find(all, text, asDescription = false, exact = exact) ?: return false
-        val viewport = all.filter { it.isScrollable }.map(::bounds).maxByOrNull { it.height() } ?: return true
-        return Rect.intersects(viewport, bounds(match))
     }
 
     /**
@@ -1023,6 +1206,16 @@ class UiAuditScreenshotTest {
     }
 
     private fun onMain(block: () -> Unit) = runner.runOnMainSync(block)
+
+    /** What a hosted widget shows: its card size and its detail line as laid out. */
+    private class HostedDetail(
+        val text: String,
+        val lines: Int,
+        val ellipsized: Boolean,
+        val clipped: Boolean,
+        val widthDp: Float,
+        val heightDp: Float,
+    )
 
     private companion object {
         const val NOW = 1_800_000_000_000L

@@ -240,7 +240,7 @@ fun HistoryChart(
                         x = ((item.time - earliest).toFloat() / span).coerceIn(0f, 1f) * size.width,
                         y = size.height * (1f - ((value - low) / range).coerceIn(0f, 1f)),
                     )
-    
+
                     for (fraction in listOf(0f, 0.5f, 1f)) {
                         drawLine(
                             color = gridColor,
@@ -249,7 +249,7 @@ fun HistoryChart(
                             strokeWidth = 1.dp.toPx(),
                         )
                     }
-    
+
                     points.zipWithNext().forEach { (a, b) ->
                         val av = metric.value(a, temperatureUnit)
                         val bv = metric.value(b, temperatureUnit)
@@ -263,7 +263,7 @@ fun HistoryChart(
                             )
                         }
                     }
-    
+
                     points.forEachIndexed { index, item ->
                         val value = metric.value(item, temperatureUnit) ?: return@forEachIndexed
                         val previous = points.getOrNull(index - 1)
@@ -278,7 +278,7 @@ fun HistoryChart(
                             drawCircle(lineColor, 2.dp.toPx(), toOffset(item, value))
                         }
                     }
-    
+
                     active?.let { (obs, value) ->
                         val pt = toOffset(obs, value)
                         drawLine(
