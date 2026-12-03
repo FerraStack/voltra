@@ -1260,7 +1260,12 @@ class UiAuditScreenshotTest {
         val label = activity.getString(labelId)
         val node = show(label, scroll = true, asDescription = true)
         assertEquals(label, node.contentDescription.toString())
-        assertEquals(before, node.stateDescription.toString())
+        // Say what the tree holds for this label if the state is not there: every node with the name.
+        val named = nodes().filter { it.contentDescription?.contains(label) == true }.joinToString("; ") {
+            "${it.className} visible=${it.isVisibleToUser} state=${it.stateDescription} range=${it.rangeInfo} " +
+                "text=${it.text} ${bounds(it).flattenToString()}"
+        }
+        assertEquals("Nodes named '$label': $named", before, node.stateDescription?.toString())
         capture(name)
         assertTrue(
             "Could not adjust $label using its accessibility action",
@@ -1270,7 +1275,7 @@ class UiAuditScreenshotTest {
             ),
         )
         idle()
-        assertEquals(after, show(label, asDescription = true).stateDescription.toString())
+        assertEquals(after, show(label, asDescription = true).stateDescription?.toString())
     }
 
     private fun captureAfter(
