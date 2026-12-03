@@ -109,8 +109,15 @@ adb shell wm user-rotation lock 0
 adb shell wm density 160
 adb install -g app/build/outputs/apk/debug/app-debug.apk
 adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-# Lets the app bind its own widget to a host in the widget host check below.
-adb shell cmd appwidget grantbind --package dev.voltra --user 0
+# Lets the app bind its own widget to a host in the widget host check below. API 34 answers "No shell
+# command implementation." to `cmd appwidget`; the grant is the `appwidget` utility. A refusal stops the
+# job here, and the widget host test itself asserts that the bind then succeeds.
+grant_log="$output/grantbind.log"
+adb shell appwidget grantbind --package dev.voltra --user 0 2>&1 | tee "$grant_log"
+if grep -Eiq 'no shell command|not found|exception|usage' "$grant_log"; then
+    echo "The widget bind grant was refused" >&2
+    exit 1
+fi
 
 for viewport in 360x800 540x900 720x960 800x360; do
     adb shell wm size "$viewport"
@@ -200,7 +207,7 @@ for language in en ru; do
                 dev.voltra.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
             adb exec-out run-as dev.voltra tar -C files -cf - "ui-audit/$name" | tar -xf - -C "$output"
             grep -Fq 'OK (1 test)' "$log"
-            test "$(find "$output/ui-audit/$name" -name '*.png' | wc -l)" -eq 4
+            test "$(find "$output/ui-audit/$name" -name '*.png' | wc -l)" -eq 6
             echo "::endgroup::"
         done
     done

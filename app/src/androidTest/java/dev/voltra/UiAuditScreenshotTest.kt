@@ -17,6 +17,9 @@ import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.os.SystemClock
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.TextUtils
 import android.util.SizeF
 import android.util.TypedValue
 import android.view.Gravity
@@ -29,6 +32,12 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.compose.runtime.MutableState
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
@@ -48,6 +57,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -291,14 +301,23 @@ class UiAuditScreenshotTest {
                 bounds(row).width() * 10 >= scrollArea.width() * 6,
             )
             val wasChecked = row.isChecked
-            val rowBounds = bounds(row)
+            // The touch lands on the title's own glyphs, taken from the title's Compose text, and
+            // not on the middle of the row, which can be blank space or the switch.
+            val title = requireNotNull(composeText(switchTitle)) { "No single Text holds the title '$switchTitle'" }
+            val glyphs = title.glyphs()
+            val tapX = glyphs.centerX().roundToInt()
+            val tapY = glyphs.centerY().roundToInt()
+            assertTrue(
+                "The title's centre ($tapX, $tapY) is outside its row ${bounds(row).flattenToString()}",
+                bounds(row).contains(tapX, tapY) && title.bounds.contains(tapX.toFloat(), tapY.toFloat()),
+            )
             capture("p03-switch-before")
-            tap(rowBounds.centerX(), rowBounds.centerY())
+            tap(tapX, tapY)
             await("The switch row did not toggle from its title") {
                 runCatching { control(switchTitle) { it.isCheckable }.isChecked != wasChecked }.getOrDefault(false)
             }
             capture("p04-switch-after")
-            tap(rowBounds.centerX(), rowBounds.centerY())
+            tap(tapX, tapY)
             await("The switch row did not toggle back") {
                 runCatching { control(switchTitle) { it.isCheckable }.isChecked == wasChecked }.getOrDefault(false)
             }
@@ -345,6 +364,9 @@ class UiAuditScreenshotTest {
             val measured = if (russian) "Измерено" else "Measured"
             val estimateLabel = activity.getString(R.string.metric_capacity_estimate)
             val estimateHint = activity.getString(R.string.metric_capacity_hint)
+            // At 200% font in English the 122 dp of the card cannot hold the hint on two lines, so the
+            // old two-line cap with an ellipsis would cut it; the check below must see all of it drawn.
+            val needsMoreThanTwoLines = !russian && args.getString("auditFont")!!.toFloat() >= 2f
             applyFixture(fixtureState(dark, fixture()))
             select(NavDestination.HEALTH)
             showCard(estimateLabel, estimateHint)
@@ -352,7 +374,7 @@ class UiAuditScreenshotTest {
             assertTrue(known.toString(), known.any { it.contains(activity.getString(R.string.format_mah, 3888)) })
             assertTrue(known.toString(), known.any { it.contains(estimateHint) })
             assertTrue("An estimate is still labelled as measured", findNow(measured) == null)
-            findNow(estimateHint, exact = true)?.let { assertWhole(it, 11f, bold = false) }
+            assertHintDrawn("known capacity", estimateHint, needsMoreThanTwoLines)
             capture("p08-health-estimate-known")
             applyFixture(fixtureState(dark, fixture(capacityMah = null)))
             select(NavDestination.HEALTH)
@@ -361,7 +383,7 @@ class UiAuditScreenshotTest {
             assertTrue(unknown.toString(), unknown.any { it.contains(activity.getString(R.string.placeholder_dash)) })
             assertTrue(unknown.toString(), unknown.any { it.contains(estimateHint) })
             assertTrue("An estimate is still labelled as measured", findNow(measured) == null)
-            findNow(estimateHint, exact = true)?.let { assertWhole(it, 11f, bold = false) }
+            assertHintDrawn("unavailable capacity", estimateHint, needsMoreThanTwoLines)
             capture("p09-health-estimate-unavailable")
 
             // Recreate the open activity at the same size: Compose restores the scroll as a pixel
@@ -372,11 +394,19 @@ class UiAuditScreenshotTest {
             scrollToEdge(top = true)
             val anchor = activity.getString(R.string.settings_group_history).uppercase()
             val anchorBefore = bounds(show(anchor, scroll = true, exact = true)).top
-            assertTrue("Precondition: Settings is scrolled away from the top", scrolledFromTop())
+            val offsetBefore = scrollRead().value
+            assertTrue("Precondition: Settings is scrolled away from the top ($offsetBefore px)", offsetBefore > 0)
             capture("p10-anchor-before-recreate")
             recreateActivity(fixtureSnapshot) { onMain { activity.recreate() } }
-            // Before any scroll: the same tab, the same anchor at the same place.
+            // Before any scroll: the same tab, the same offset read from the scroll container, the
+            // same anchor at the same place.
             assertEquals(NavDestination.SETTINGS, states.value.selectedTab)
+            awaitPageLaidOut()
+            val offsetAfter = scrollRead().value
+            assertTrue(
+                "Settings scroll offset was not restored: $offsetBefore px -> $offsetAfter px",
+                restoresOffset(offsetBefore, offsetAfter),
+            )
             val anchorNode = findNow(anchor, exact = true) ?: error("Anchor '$anchor' is gone after recreation")
             val anchorAfter = bounds(anchorNode).top
             assertTrue(
@@ -385,41 +415,33 @@ class UiAuditScreenshotTest {
             )
             capture("p11-anchor-after-recreate")
 
-            // Rotate the open activity. Compose restores the scroll as a pixel offset and the view model
-            // survives, so with no gesture after a rotation the offset must be exactly what it was, in
-            // both directions, even though the layout changes size. The offset is measured from the texts
-            // that are on screen both at the top and now, before the first gesture after each rotation,
-            // so a reset to the top and a jump to another nonzero offset both fail.
-            val portraitTop = scrollToTopTexts()
-            recreateActivity(fixtureSnapshot) {
-                assertTrue("Could not rotate the display", automation.setRotation(UiAutomation.ROTATION_FREEZE_90))
-            }
-            awaitOrientation(Configuration.ORIENTATION_LANDSCAPE)
-            assertEquals(NavDestination.SETTINGS, states.value.selectedTab)
-            val landscapeTop = scrollToTopTexts()
-            recreateActivity(fixtureSnapshot) {
-                assertTrue("Could not rotate the display", automation.setRotation(UiAutomation.ROTATION_FREEZE_0))
-            }
-            awaitOrientation(Configuration.ORIENTATION_PORTRAIT)
-            assertEquals(NavDestination.SETTINGS, states.value.selectedTab)
-            // A short scroll, so that texts of the top of the page stay on screen in the landscape layout too.
-            val portraitViewport = requireNotNull(scrollViewport())
-            swipe(portraitViewport, up = false, smallStep = true)
-            idle()
-            val scrolled = offsetFrom(portraitTop)
-            assertTrue("Precondition: Settings is scrolled by $scrolled px", scrolled in 40..220)
-            assertTrue("The check cannot tell a restored offset from a wrong one", !restoresOffset(scrolled, 0) &&
-                !restoresOffset(scrolled, scrolled + 3) && !restoresOffset(scrolled, scrolled * 2) && restoresOffset(scrolled, scrolled))
+            // Rotate the open activity. Compose saves the scroll as a pixel offset and the view model
+            // survives, so with no gesture after a rotation the offset must be what it was, in both
+            // directions, even though the layout changes size. The offset is read from the scroll
+            // container itself and set through its own scroll action, so no gesture timing and no
+            // clipped accessibility bounds decide the result.
+            val offset = 137
+            scrollPageTo(offset)
+            assertTrue("The page cannot be scrolled $offset px: ${scrollRead()}", scrollRead().max >= offset + 200)
+            // The reader tells a reset to the top and another nonzero offset from this one, on the real page.
+            scrollPageTo(0)
+            assertFalse("A reset to the top passes as $offset px", restoresOffset(offset, scrollRead().value))
+            scrollPageTo(offset + 41)
+            assertFalse("Another nonzero offset passes as $offset px", restoresOffset(offset, scrollRead().value))
+            scrollPageTo(offset)
+            assertTrue("The page is not at $offset px: ${scrollRead()}", restoresOffset(offset, scrollRead().value))
             capture("p12-before-rotation")
             recreateActivity(fixtureSnapshot) {
                 assertTrue("Could not rotate the display", automation.setRotation(UiAutomation.ROTATION_FREEZE_90))
             }
             awaitOrientation(Configuration.ORIENTATION_LANDSCAPE)
             assertEquals(NavDestination.SETTINGS, states.value.selectedTab)
-            val inLandscape = offsetFrom(landscapeTop)
+            awaitPageLaidOut()
+            val inLandscape = scrollRead()
+            assertTrue("The landscape page is shorter than the saved offset: $inLandscape", inLandscape.max > offset)
             assertTrue(
-                "Rotation to landscape changed the Settings scroll from $scrolled px to $inLandscape px",
-                restoresOffset(scrolled, inLandscape),
+                "Rotation to landscape changed the Settings scroll from $offset px to ${inLandscape.value} px",
+                restoresOffset(offset, inLandscape.value),
             )
             capture("p13-rotated-landscape")
             recreateActivity(fixtureSnapshot) {
@@ -427,10 +449,11 @@ class UiAuditScreenshotTest {
             }
             awaitOrientation(Configuration.ORIENTATION_PORTRAIT)
             assertEquals(NavDestination.SETTINGS, states.value.selectedTab)
-            val backInPortrait = offsetFrom(portraitTop)
+            awaitPageLaidOut()
+            val backInPortrait = scrollRead()
             assertTrue(
-                "Rotation back to portrait changed the Settings scroll from $scrolled px to $backInPortrait px",
-                restoresOffset(scrolled, backInPortrait),
+                "Rotation back to portrait changed the Settings scroll from $offset px to ${backInPortrait.value} px",
+                restoresOffset(offset, backInPortrait.value),
             )
             capture("p14-rotated-portrait")
 
@@ -534,7 +557,7 @@ class UiAuditScreenshotTest {
             installFixture(dark)
             val provider = ComponentName(target, BatteryWidget::class.java)
             assertTrue(
-                "The app may not bind its own widget (the script grants it with cmd appwidget grantbind)",
+                "The app may not bind its own widget (the script grants it with the appwidget utility: appwidget grantbind)",
                 manager.bindAppWidgetIdIfAllowed(widgetId, provider),
             )
             host.startListening()
@@ -666,9 +689,10 @@ class UiAuditScreenshotTest {
             attachToActivity()
             resizeHost(compact)
             awaitCompact("260x80 dp after rotating to landscape")
+            capture("h02-host-landscape-260x80")
             resizeHost(large)
             awaitLarge("180x110 dp after rotating to landscape")
-            capture("h02-host-rotated-landscape")
+            capture("h03-host-landscape-180x110")
             recreateActivity(fixtureSnapshot) {
                 assertTrue("Could not rotate the display", automation.setRotation(UiAutomation.ROTATION_FREEZE_0))
             }
@@ -676,9 +700,10 @@ class UiAuditScreenshotTest {
             attachToActivity()
             resizeHost(large)
             awaitLarge("180x110 dp after rotating back")
+            capture("h04-host-portrait-180x110")
             resizeHost(compact)
             awaitCompact("260x80 dp after rotating back")
-            capture("h03-host-rotated-back")
+            capture("h05-host-portrait-260x80")
         } finally {
             automation.setRotation(UiAutomation.ROTATION_FREEZE_0)
             runCatching { host.stopListening() }
@@ -716,54 +741,173 @@ class UiAuditScreenshotTest {
             activity.resources.configuration.orientation == orientation
         }
 
-    /**
-     * True when the scroll area can scroll back up, which is when its offset is not zero. Compose
-     * offers the backward action only then.
-     */
-    private fun scrolledFromTop(): Boolean {
-        val area = nodes().filter { it.isScrollable }.maxByOrNull { bounds(it).height() } ?: error("No scroll area")
-        return area.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD }
-    }
-
-    /** Scrolls to the top and returns where every uniquely worded text on screen sits. */
-    private fun scrollToTopTexts(): Map<String, Int> {
-        scrollToEdge(top = true)
-        return visibleTops()
-    }
-
-    /** Top edge of each text that is fully inside the scroll viewport and appears once on screen. */
-    private fun visibleTops(): Map<String, Int> {
-        val all = nodes()
-        val viewport = scrollViewport() ?: error("No scroll area")
-        val counts = HashMap<String, Int>()
-        val tops = HashMap<String, Int>()
-        for (node in all) {
-            if (!node.isVisibleToUser || node.isScrollable) continue
-            val label = (node.text ?: node.contentDescription)?.toString()?.takeIf { it.isNotBlank() && it.length <= 80 } ?: continue
-            val box = bounds(node)
-            if (!viewport.contains(box) || box.height() > viewport.height() / 2) continue
-            counts[label] = (counts[label] ?: 0) + 1
-            tops[label] = box.top
-        }
-        return tops.filterKeys { counts[it] == 1 }
-    }
-
-    /**
-     * How far the page is scrolled from the state [reference] was taken in: every text that is on
-     * screen in both has moved up by the same number of pixels. At least two must be shared, and all that
-     * are shared must agree, or the offset is not measurable and the check fails.
-     */
-    private fun offsetFrom(reference: Map<String, Int>): Int {
-        val now = visibleTops()
-        val moves = reference.keys.filter { it in now }.map { reference.getValue(it) - now.getValue(it) }
-        val mode = moves.groupingBy { it }.eachCount().maxByOrNull { it.value } ?: error("No text is on screen in both states")
-        assertTrue("Fewer than two texts are shared between the states: $moves", moves.size >= 2)
-        assertTrue("The shared texts moved by different amounts: $moves", moves.all { abs(it - mode.key) <= 2 })
-        return mode.key
-    }
-
     /** A restored scroll offset is the saved one, within the 2 px that rounding allows. */
     private fun restoresOffset(expected: Int, actual: Int): Boolean = abs(expected - actual) <= 2
+
+    /**
+     * Runs [block] on the main thread over every unmerged semantics node of the activity's Compose
+     * roots. Unlike the accessibility tree this holds each Text's own layout and the real offset of
+     * each scroll container, and it is read without any gesture.
+     */
+    private fun <T> readSemantics(block: (List<SemanticsNode>) -> T): T {
+        var outcome: Result<T>? = null
+        onMain {
+            outcome = runCatching {
+                val roots = ArrayList<ViewRootForTest>()
+                fun collect(view: View) {
+                    if (view is ViewRootForTest) roots.add(view)
+                    if (view is ViewGroup) for (i in 0 until view.childCount) collect(view.getChildAt(i))
+                }
+                collect(activity.window.decorView)
+                val all = ArrayList<SemanticsNode>()
+                fun walk(node: SemanticsNode) {
+                    all.add(node)
+                    node.children.forEach { walk(it) }
+                }
+                roots.forEach { walk(it.semanticsOwner.unmergedRootSemanticsNode) }
+                block(all)
+            }
+        }
+        return requireNotNull(outcome) { "The main thread did not run the read" }.getOrThrow()
+    }
+
+    private data class ScrollRead(val value: Int, val max: Int)
+
+    /** The pixel offset and the largest offset of the page's vertical scroll container, read from it. */
+    private fun scrollRead(): ScrollRead = readSemantics { all ->
+        all.mapNotNull { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) }
+            .map { ScrollRead(it.value().roundToInt(), it.maxValue().roundToInt()) }
+            .maxByOrNull { it.max } ?: error("No vertical scroll container is composed")
+    }
+
+    /** Scrolls the page to exactly [target] px with the scroll container's own action and waits for it. */
+    private fun scrollPageTo(target: Int) {
+        val delta = target - scrollRead().value
+        if (delta != 0) {
+            val accepted = readSemantics { all ->
+                val container = all
+                    .filter { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null }
+                    .maxByOrNull { requireNotNull(it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange)).maxValue() }
+                container?.config?.getOrNull(SemanticsActions.ScrollBy)?.action?.invoke(0f, delta.toFloat()) ?: false
+            }
+            assertTrue("The page does not accept a scroll by $delta px", accepted)
+        }
+        await("The page did not reach $target px: ${scrollRead()}") { abs(scrollRead().value - target) <= 1 }
+        idle()
+    }
+
+    /**
+     * Waits until the recreated page has been measured, which is when its scroll range is known: a
+     * scroll state that has not been measured yet reports Int.MAX_VALUE as its largest offset.
+     */
+    private fun awaitPageLaidOut() =
+        await("The page was not laid out after the activity was recreated") {
+            runCatching { scrollRead().max in 1 until 1_000_000 }.getOrDefault(false)
+        }
+
+    /** How a text was laid out: the facts that tell a whole text from a shortened one. */
+    private class LaidOut(
+        val length: Int,
+        val lines: Int,
+        val ellipsized: List<Int>,
+        val visibleEnd: Int,
+        val overflowsHeight: Boolean,
+    ) {
+        /** Why the text is not drawn whole, or null when every character is drawn. */
+        fun shortfall(): String? = when {
+            ellipsized.isNotEmpty() -> "lines $ellipsized end in an ellipsis"
+            overflowsHeight -> "the text overflows its height"
+            visibleEnd != length -> "the last line ends at character $visibleEnd of $length"
+            else -> null
+        }
+    }
+
+    /** One Compose Text as laid out: the box of each character and the node in screen pixels, and its layout. */
+    private class ComposeText(
+        val glyphBoxes: List<RectF>,
+        val bounds: RectF,
+        val laidOut: LaidOut,
+        val widthPx: Int,
+    ) {
+        fun glyphs(): RectF = RectF(
+            glyphBoxes.minOf { it.left }, glyphBoxes.minOf { it.top },
+            glyphBoxes.maxOf { it.right }, glyphBoxes.maxOf { it.bottom },
+        )
+    }
+
+    /** The one Compose Text whose text is exactly [text], or null when none or several are composed. */
+    private fun composeText(text: String): ComposeText? = readSemantics { all ->
+        val node = all.filter { it.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text == text }
+            .singleOrNull() ?: return@readSemantics null
+        val results = ArrayList<TextLayoutResult>()
+        node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(results)
+        val layout = results.firstOrNull() ?: return@readSemantics null
+        val origin = node.positionOnScreen
+        val glyphs = text.indices.filter { !text[it].isWhitespace() }.map { i ->
+            val box = layout.getBoundingBox(i)
+            RectF(origin.x + box.left, origin.y + box.top, origin.x + box.right, origin.y + box.bottom)
+        }
+        val last = layout.lineCount - 1
+        ComposeText(
+            glyphBoxes = glyphs,
+            bounds = RectF(origin.x, origin.y, origin.x + node.size.width, origin.y + node.size.height),
+            laidOut = LaidOut(
+                length = text.length,
+                lines = layout.lineCount,
+                ellipsized = (0..last).filter { layout.isLineEllipsized(it) },
+                visibleEnd = layout.getLineEnd(last, true),
+                overflowsHeight = layout.didOverflowHeight,
+            ),
+            widthPx = layout.size.width,
+        )
+    }
+
+    /** The same text in the old two-line layout (maxLines 2, ellipsis at the end), or without that cap. */
+    private fun staticLaidOut(text: String, paint: TextPaint, width: Int, maxLines: Int): LaidOut {
+        val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
+            .setMaxLines(maxLines).setEllipsize(TextUtils.TruncateAt.END).build()
+        val last = layout.lineCount - 1
+        return LaidOut(
+            length = text.length,
+            lines = layout.lineCount,
+            ellipsized = (0..last).filter { layout.getEllipsisCount(it) > 0 },
+            visibleEnd = layout.getLineEnd(last) - layout.getEllipsisCount(last),
+            overflowsHeight = false,
+        )
+    }
+
+    /**
+     * The hint of the Health estimate card is laid out in full: no line ends in an ellipsis and the
+     * laid-out end of the last line is the end of the text, from the Compose layout itself, and every
+     * character lies inside the scroll area. Where the card is too narrow for two lines
+     * ([needsMoreThanTwoLines]) the layout must really use more, which is what the old two-line
+     * ellipsis cut. The same check is run against that old layout to prove it fails there.
+     */
+    private fun assertHintDrawn(state: String, hint: String, needsMoreThanTwoLines: Boolean) {
+        val shown = requireNotNull(composeText(hint)) { "$state: no single Text holds the hint '$hint'" }
+        val laid = shown.laidOut
+        assertNull("$state: the hint is not drawn whole (${laid.lines} lines, ${shown.widthPx} px wide)", laid.shortfall())
+        val viewport = requireNotNull(scrollViewport())
+        assertTrue(
+            "$state: the hint is cut by the scroll area ${viewport.flattenToString()}",
+            shown.glyphBoxes.all { RectF(viewport).contains(it) },
+        )
+        if (needsMoreThanTwoLines) {
+            assertTrue("$state: the hint takes ${laid.lines} lines at ${shown.widthPx} px, so the old cap of two would not cut it", laid.lines > 2)
+        }
+        val words = hint.split(' ')
+        if (words.size >= 3) {
+            val paint = TextPaint().apply {
+                textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 11f, activity.resources.displayMetrics)
+            }
+            // Narrow enough that every word sits on its own line: three lines, so the cap of two cuts.
+            val width = (words.maxOf { paint.measureText(it) } * 1.05f).toInt()
+            val old = staticLaidOut(hint, paint, width, maxLines = 2)
+            assertNotNull("$state: the check does not see the old two-line ellipsis (${old.lines} lines)", old.shortfall())
+            val uncapped = staticLaidOut(hint, paint, width, maxLines = Int.MAX_VALUE)
+            assertNull("$state: the check rejects the whole text: ${uncapped.shortfall()}", uncapped.shortfall())
+        }
+    }
 
     private fun scrollViewport(): Rect? =
         nodes().filter { it.isScrollable }.map(::bounds).maxByOrNull { it.height() }?.takeIf { it.height() >= 80 }
@@ -1073,6 +1217,7 @@ class UiAuditScreenshotTest {
         seekUp: Boolean = false,
         exact: Boolean = false,
     ): AccessibilityNodeInfo {
+        var diagnosis = "no visible node holds the text"
         repeat(if (scroll) 25 else 5) {
             idle()
             val all = nodes()
@@ -1080,22 +1225,44 @@ class UiAuditScreenshotTest {
                 .map(::bounds).maxByOrNull { it.height() }?.takeIf { it.height() >= 80 }
             val match = find(all, text, asDescription, exact)
             val matchBounds = match?.let(::bounds)
-            if (match != null && (viewport == null ||
-                    (fullyInside(viewport, requireNotNull(matchBounds)) && textInside(match, viewport, text)))
-            ) return match
+            if (match != null) {
+                val cut = if (viewport == null) null else cutReason(match, requireNotNull(matchBounds), viewport, text, asDescription)
+                if (cut == null) return match
+                diagnosis = cut
+            }
             if (scroll && viewport != null) {
                 val up = matchBounds?.let { it.top <= viewport.top } ?: seekUp
                 swipe(viewport, up, smallStep = matchBounds != null)
             }
         }
-        error("Could not show full anchor: $text")
+        error("Could not show full anchor: $text ($diagnosis)")
     }
 
     private fun fullyInside(viewport: Rect, target: Rect): Boolean =
         !target.isEmpty && viewport.contains(target) && target.top > viewport.top && target.bottom < viewport.bottom
 
-    // Compose exposes location of actual characters on simple text nodes. Descriptions and
-    // merged groups without that extra data still get a viewport check and a reviewable frame.
+    /**
+     * Why [node] is not wholly inside the scroll area [viewport], or null when it is. The node itself must
+     * lie strictly inside it (Compose clips a node's bounds to the area, so a node that touches an edge
+     * may be cut). Where one Compose Text holds exactly [text] its own character boxes must all lie
+     * inside the area too, which a merged card does not export; otherwise the characters the
+     * accessibility tree reports for the node are checked.
+     */
+    private fun cutReason(node: AccessibilityNodeInfo, box: Rect, viewport: Rect, text: String, asDescription: Boolean): String? {
+        if (!fullyInside(viewport, box)) {
+            return "node ${box.flattenToString()} is not strictly inside the scroll area ${viewport.flattenToString()}"
+        }
+        val own = if (asDescription) null else composeText(text)
+        if (own != null) {
+            val outside = own.glyphBoxes.count { !RectF(viewport).contains(it) }
+            return if (outside == 0) null else "$outside of ${own.glyphBoxes.size} characters lie outside ${viewport.flattenToString()}"
+        }
+        return if (textInside(node, viewport, text)) null else "characters of the node ${box.flattenToString()} lie outside ${viewport.flattenToString()}"
+    }
+
+    // The accessibility tree reports the location of each character of a simple text node. A node that
+    // merges several texts (a card) reports the layout of its first one only, so a missing box inside
+    // such a node says nothing; for a node that is exactly the text it means the character is cut.
     private fun textInside(node: AccessibilityNodeInfo, viewport: Rect, text: String): Boolean {
         val key = AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY
         val start = node.text?.indexOf(text)?.takeIf { it >= 0 } ?: return true
@@ -1104,12 +1271,14 @@ class UiAuditScreenshotTest {
             putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX, start)
             putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH, text.length)
         }
-        if (!node.refreshWithExtraData(key, request)) return false
+        val merged = node.text.toString() != text
+        if (!node.refreshWithExtraData(key, request)) return merged
         @Suppress("DEPRECATION")
         val locations = node.extras.getParcelableArray(key) ?: return true
-        return locations.size == text.length && locations.indices.all { i ->
+        if (locations.size != text.length) return merged
+        return locations.indices.all { i ->
             val rect = locations[i] as? RectF
-            text[i].isWhitespace() || (rect != null && RectF(viewport).contains(rect))
+            text[i].isWhitespace() || (rect == null && merged) || (rect != null && RectF(viewport).contains(rect))
         }
     }
 
