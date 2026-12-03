@@ -126,7 +126,7 @@ class UiAuditScreenshotTest {
             val readout = ChartMetric.TEMPERATURE.formatValue(
                 activity, TemperatureUnit.FAHRENHEIT.convertFromCelsius(oldest), TemperatureUnit.FAHRENHEIT,
             )
-            captureAfter("04-history-temperature-selected", readout, scroll = true, seekUp = true)
+            captureAfter("04-history-temperature-selected", readout, scroll = true)
             onMain {
                 // Refresh with two newer points left in the moving window.
                 states.value = states.value.copy(snapshot = original.copy(reading = original.reading.copy(time = NOW + 6_000L)))
@@ -948,21 +948,89 @@ class UiAuditScreenshotTest {
         nodes().filter { it.isScrollable }.map(::bounds).maxByOrNull { it.height() }?.takeIf { it.height() >= 80 }
 
     /**
-     * Scrolls to the top or the bottom of the current screen by swiping until what is on screen stops
-     * changing, so a later search starts from a known end instead of from wherever the last one stopped.
+     * Scrolls to the top or the bottom of the current screen with the scroll container's own action,
+     * so a later search starts from a known end instead of from wherever the last one stopped. A
+     * screen without a scroll container is left as it is.
      */
     private fun scrollToEdge(top: Boolean) {
-        var previous = ""
-        repeat(16) {
-            idle()
-            val viewport = scrollViewport() ?: return
-            val signature = nodes().filter { it.isVisibleToUser }
-                .joinToString("|") { "${bounds(it).flattenToString()}${it.text ?: it.contentDescription}" }
-            if (signature == previous) return
-            previous = signature
-            swipe(viewport, up = top, smallStep = false)
+        idle()
+        val read = runCatching { scrollRead() }.getOrNull() ?: return
+        if (read.max >= 1_000_000) awaitPageLaidOut()
+        val laidOut = scrollRead()
+        scrollPageBy((if (top) -laidOut.value else laidOut.max - laidOut.value).toFloat())
+    }
+
+    /** Scrolls the page by [delta] px (positive: later content) with its own action and waits until it rests. */
+    private fun scrollPageBy(delta: Float) {
+        if (abs(delta) >= 0.5f) {
+            val accepted = readSemantics { all ->
+                val container = all
+                    .filter { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null }
+                    .maxByOrNull { it.size.height }
+                container?.config?.getOrNull(SemanticsActions.ScrollBy)?.action?.invoke(0f, delta) ?: false
+            }
+            assertTrue("The page does not accept a scroll by $delta px", accepted)
         }
         idle()
+        settleScroll()
+    }
+
+    /** Where an anchor is on the composed screen, read in one pass over the unmerged semantics. */
+    private class Located(
+        /** The anchor's own characters, or the node when the anchor is a description; in screen pixels. */
+        val target: RectF,
+        /** The largest vertical scroll container, or null on a screen that does not scroll. */
+        val area: RectF?,
+    )
+
+    /**
+     * Finds [text] among the composed Texts (or, with [asDescription] or when no Text holds it, the
+     * content descriptions) and returns where its characters are, from the layout of that Text, with the
+     * scroll area, both in screen pixels and from the same pass. The accessibility tree lags behind a
+     * scroll; this does not, so it decides where the anchor is.
+     */
+    private fun locate(text: String, asDescription: Boolean, exact: Boolean): Located? = readSemantics { all ->
+        fun matches(candidate: String) = if (exact) candidate == text else candidate.contains(text)
+        val byText = if (asDescription) null else all.firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.Text)?.any { matches(it.text) } == true
+        }
+        val node = byText ?: all.firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.ContentDescription)?.any { matches(it) } == true
+        } ?: return@readSemantics null
+        val position = node.positionInRoot
+        val left = position.x + composeOrigin[0]
+        val top = position.y + composeOrigin[1]
+        var target = RectF(left, top, left + node.size.width, top + node.size.height)
+        if (node === byText) {
+            val shown = node.config.getOrNull(SemanticsProperties.Text)?.first { matches(it.text) }?.text
+            val results = ArrayList<TextLayoutResult>()
+            node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(results)
+            val layout = results.firstOrNull()
+            val start = shown?.let { if (exact) 0 else it.indexOf(text) } ?: -1
+            if (layout != null && shown != null && start >= 0 && start + text.length <= layout.layoutInput.text.length) {
+                val boxes = (start until start + text.length).filter { !shown[it].isWhitespace() }
+                    .map { layout.getBoundingBox(it) }
+                if (boxes.isNotEmpty()) {
+                    target = RectF(
+                        left + boxes.minOf { it.left }, top + boxes.minOf { it.top },
+                        left + boxes.maxOf { it.right }, top + boxes.maxOf { it.bottom },
+                    )
+                }
+            }
+        }
+        val container = all
+            .filter { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null }
+            .maxByOrNull { it.size.height }
+        Located(
+            target = target,
+            area = container?.let {
+                val origin = it.positionInRoot
+                RectF(
+                    origin.x + composeOrigin[0], origin.y + composeOrigin[1],
+                    origin.x + composeOrigin[0] + it.size.width, origin.y + composeOrigin[1] + it.size.height,
+                )
+            },
+        )
     }
 
     /**
@@ -1238,37 +1306,40 @@ class UiAuditScreenshotTest {
         name: String,
         text: String,
         scroll: Boolean = false,
-        seekUp: Boolean = false,
         exact: Boolean = false,
     ) {
-        show(text, scroll, seekUp = seekUp, exact = exact)
+        show(text, scroll, exact = exact)
         capture(name)
     }
 
+    /**
+     * Brings [text] wholly into view and returns its accessibility node. Where the anchor is, and whether
+     * its characters lie inside the scroll area, is read from the composed screen ([locate]); with [scroll]
+     * the page is moved with its own scroll action until they do, so no gesture and no stale accessibility
+     * bounds decide it. The node that is returned is one that has caught up with that position.
+     */
     private fun show(
         text: String,
         scroll: Boolean = false,
         asDescription: Boolean = false,
-        seekUp: Boolean = false,
         exact: Boolean = false,
     ): AccessibilityNodeInfo {
-        var diagnosis = "no visible node holds the text"
-        repeat(if (scroll) 25 else 5) {
+        var diagnosis = "no composed text or description holds it"
+        repeat(if (scroll) 12 else 5) {
             idle()
             settleScroll()
-            val all = nodes()
-            val viewport = all.filter { it.isScrollable }
-                .map(::bounds).maxByOrNull { it.height() }?.takeIf { it.height() >= 80 }
-            val match = find(all, text, asDescription, exact)
-            val matchBounds = match?.let(::bounds)
-            if (match != null) {
-                val cut = if (viewport == null) null else cutReason(match, requireNotNull(matchBounds), viewport, text, asDescription)
-                if (cut == null) return match
-                diagnosis = cut
-            }
-            if (scroll && viewport != null) {
-                val up = matchBounds?.let { it.top <= viewport.top } ?: seekUp
-                swipe(viewport, up, smallStep = matchBounds != null)
+            val spot = locate(text, asDescription, exact)
+            if (spot != null) {
+                val area = spot.area
+                if (area == null || area.contains(spot.target)) {
+                    val node = awaitAccessibilityNode(text, asDescription, exact, spot.target)
+                    if (node != null) return node
+                    diagnosis = "the accessibility tree has no node around ${spot.target.toShortString()}"
+                } else {
+                    diagnosis = "${spot.target.toShortString()} lies outside the scroll area ${area.toShortString()}, " +
+                        "scroll ${runCatching { scrollRead() }.getOrNull()}"
+                    if (scroll) scrollPageBy(spot.target.centerY() - area.centerY())
+                }
             }
         }
         // Keep what was on screen, as a frame and as text, so that the failure can be read from the artifact.
@@ -1281,56 +1352,21 @@ class UiAuditScreenshotTest {
         error("Could not show full anchor: $text ($diagnosis); on screen: $onScreen")
     }
 
-    private fun fullyInside(viewport: Rect, target: Rect): Boolean =
-        !target.isEmpty && viewport.contains(target) && target.top > viewport.top && target.bottom < viewport.bottom
-
-    /**
-     * Why [node] is not wholly inside the scroll area [viewport], or null when it is. The node itself must
-     * lie strictly inside it (Compose clips a node's bounds to the area, so a node that touches an edge
-     * may be cut). Where one Compose Text holds exactly [text] its own character boxes must all lie
-     * inside the area too, which a merged card does not export; otherwise the characters the
-     * accessibility tree reports for the node are checked.
-     */
-    private fun cutReason(node: AccessibilityNodeInfo, box: Rect, viewport: Rect, text: String, asDescription: Boolean): String? {
-        if (!fullyInside(viewport, box)) {
-            return "node ${box.flattenToString()} is not strictly inside the scroll area ${viewport.flattenToString()}"
-        }
-        val own = if (asDescription) null else composeText(text)
-        if (own != null) {
-            // The area and the boxes come from one pass over the Compose semantics.
-            val area = own.area ?: RectF(viewport)
-            val outside = own.glyphBoxes.count { !area.contains(it) }
-            return if (outside == 0) {
-                null
-            } else {
-                "$outside of ${own.glyphBoxes.size} characters lie outside the scroll area ${area.toShortString()}: " +
-                    "glyphs ${own.glyphs().toShortString()}, text node ${own.bounds.toShortString()}, " +
-                    "accessibility node ${box.flattenToString()}, accessibility area ${viewport.flattenToString()}, " +
-                    "scroll ${runCatching { scrollRead() }.getOrNull()}, compose origin ${composeOrigin.toList()}"
+    /** The accessibility node that holds [text] and whose bounds have caught up with [target]. */
+    private fun awaitAccessibilityNode(text: String, asDescription: Boolean, exact: Boolean, target: RectF): AccessibilityNodeInfo? {
+        val deadline = SystemClock.uptimeMillis() + 3_000L
+        while (true) {
+            val node = nodes().filter { it.isVisibleToUser }.firstOrNull { candidate ->
+                val label = if (asDescription) candidate.contentDescription else candidate.text ?: candidate.contentDescription
+                val box = bounds(candidate)
+                label != null && (if (exact) label.toString() == text else label.contains(text)) &&
+                    box.left <= target.left + 2 && box.top <= target.top + 2 &&
+                    box.right >= target.right - 2 && box.bottom >= target.bottom - 2
             }
-        }
-        return if (textInside(node, viewport, text)) null else "characters of the node ${box.flattenToString()} lie outside ${viewport.flattenToString()}"
-    }
-
-    // The accessibility tree reports the location of each character of a simple text node. A node that
-    // merges several texts (a card) reports the layout of its first one only, so a missing box inside
-    // such a node says nothing; for a node that is exactly the text it means the character is cut.
-    private fun textInside(node: AccessibilityNodeInfo, viewport: Rect, text: String): Boolean {
-        val key = AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY
-        val start = node.text?.indexOf(text)?.takeIf { it >= 0 } ?: return true
-        if (key !in node.availableExtraData) return true
-        val request = Bundle().apply {
-            putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX, start)
-            putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH, text.length)
-        }
-        val merged = node.text.toString() != text
-        if (!node.refreshWithExtraData(key, request)) return merged
-        @Suppress("DEPRECATION")
-        val locations = node.extras.getParcelableArray(key) ?: return true
-        if (locations.size != text.length) return merged
-        return locations.indices.all { i ->
-            val rect = locations[i] as? RectF
-            text[i].isWhitespace() || (rect == null && merged) || (rect != null && RectF(viewport).contains(rect))
+            if (node != null) return node
+            if (SystemClock.uptimeMillis() > deadline) return null
+            SystemClock.sleep(100L)
+            idle()
         }
     }
 
@@ -1356,21 +1392,6 @@ class UiAuditScreenshotTest {
     }
 
     private fun bounds(node: AccessibilityNodeInfo) = Rect().apply(node::getBoundsInScreen)
-
-    private fun swipe(viewport: Rect, up: Boolean, smallStep: Boolean) {
-        val x = viewport.left + 12
-        val distance = viewport.height() / if (smallStep) 10 else 4
-        val startY = viewport.centerY() + if (up) -distance else distance
-        val endY = viewport.centerY() + if (up) distance else -distance
-        val start = SystemClock.uptimeMillis()
-        motion(start, MotionEvent.ACTION_DOWN, x, startY)
-        for (step in 1..12) {
-            SystemClock.sleep(20L)
-            motion(start, MotionEvent.ACTION_MOVE, x, startY + step * (endY - startY) / 12)
-        }
-        SystemClock.sleep(80L)
-        motion(start, MotionEvent.ACTION_UP, x, endY)
-    }
 
     private fun tap(x: Int, y: Int) {
         val start = SystemClock.uptimeMillis()

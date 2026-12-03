@@ -143,8 +143,8 @@ Matrix 1, `UiAuditScreenshotTest#renderChangedScreens`: 360×800, 540×900, 720�
 
 Matrix 2, `UiAuditScreenshotTest#exerciseChangedPaths`: 360×800, en/ru; app/system themes
 light/light and dark/dark at 100% and 200% font, plus app dark on system light and app light on
-system dark at 200% (twelve profiles, 16 frames each, enforced by the script). Input is real touches
-and the system Back action; battery reads go through the view model's own refresh with controlled
+system dark at 200% (twelve profiles, 16 frames each, enforced by the script). Taps are real touches, as
+is the system Back action; scrolling uses the scroll container's own scroll action, not a swipe; battery reads go through the view model's own refresh with controlled
 results. Controls are located by where their text is, so the test does not depend on one accessibility
 node carrying both text and state. Each run asserts the system night mode and that the window
 background follows the app theme. The first read is made to fail before the activity exists, so the
@@ -190,10 +190,13 @@ themes are separate profiles, so every one of the six frames exists in both.
 Every fixture installation first proves that reads begun earlier cannot replace it (UI-38). Cut-label
 checks compare a node's width with the API 34 Roboto advance width of its text at the rendered size;
 wrapped text counts as whole. Chart ticks, headings and buttons are checked this way, by height, or by
-position against the plot. Anchors are found with the accessibility tree and judged whole against the
-scroll area from the character boxes of the one Compose Text that holds them (read in-process from the
-semantics tree, in screen pixels); a merged card is checked by its node bounds, which must lie strictly
-inside the area because Compose clips a node's bounds to it.
+position against the plot. An anchor is located in the composed screen: the character boxes of the Compose
+Text that holds it (or the node bounds, for a description), and the scroll area, are read in one pass
+over the in-process semantics tree, in screen pixels, and the page is scrolled with its own scroll action
+until every character box lies inside the area. This does not use the accessibility tree for position,
+because that lags behind a scroll (the run on `256558e` read an anchor 278 px away from where Compose
+had it). The accessibility node that the test then uses must have bounds that contain the located
+characters, or the anchor is not shown.
 
 Recreation and rotation coverage, as actually asserted. The same-size recreation (`p10`–`p11`) checks the
 page offset and the named anchor: Compose restores a scroll as a pixel offset, so with an unchanged layout the
