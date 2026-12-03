@@ -6,8 +6,10 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.util.SizeF
 import android.widget.RemoteViews
 import java.text.DateFormat
 import java.util.Date
@@ -25,9 +27,7 @@ class BatteryWidget : AppWidgetProvider() {
     ) {
         refresh(context) { app ->
             val repository = BatteryRepository.getInstance(app)
-            val views = buildViews(app, repository.readBattery(), widgetHeight(newOptions)) {
-                repository.cachedHealthPercent()
-            }
+            val views = viewsFor(app, repository.readBattery(), newOptions) { repository.cachedHealthPercent() }
             manager.updateAppWidget(appWidgetId, views)
         }
     }
@@ -117,6 +117,51 @@ class BatteryWidget : AppWidgetProvider() {
         private fun widgetHeight(options: Bundle): Int =
             options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 72)
 
+        /**
+         * Every size the host may show this instance at: on Android 12 and later the host reports
+         * one per launcher configuration (for example portrait and landscape), otherwise nothing.
+         */
+        @Suppress("DEPRECATION")
+        internal fun hostSizes(options: Bundle): List<SizeF> {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return emptyList()
+            return options.getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
+                .orEmpty()
+                .filter { it.width > 0f && it.height > 0f }
+                .distinctBy { it.width to it.height }
+        }
+
+        /**
+         * One view per size the host reported, so a larger launcher configuration keeps the detail it
+         * has room for even when a compact one exists for the same instance. Null when the host
+         * reported no sizes (before Android 12, or an old launcher).
+         */
+        internal fun viewsBySize(
+            app: Context,
+            reading: Reading,
+            options: Bundle,
+            healthPercent: () -> Int?,
+        ): Map<SizeF, RemoteViews>? = hostSizes(options).takeIf { it.isNotEmpty() }?.associateWith {
+            buildViews(app, reading, it.height.toInt(), healthPercent)
+        }
+
+        /**
+         * The views to send for one widget instance. Responsive where the host supports it; the
+         * fallback is the smallest height the host guarantees, which fits in every configuration.
+         */
+        internal fun viewsFor(
+            app: Context,
+            reading: Reading,
+            options: Bundle,
+            healthPercent: () -> Int?,
+        ): RemoteViews {
+            val sized = viewsBySize(app, reading, options, healthPercent)
+            return if (sized != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                RemoteViews(sized)
+            } else {
+                buildViews(app, reading, widgetHeight(options), healthPercent)
+            }
+        }
+
         fun update(context: Context, reading: Reading, healthPercent: () -> Int? = { null }) {
             runCatching {
                 val app = context.applicationContext
@@ -124,8 +169,8 @@ class BatteryWidget : AppWidgetProvider() {
                 val ids = manager.getAppWidgetIds(ComponentName(app, BatteryWidget::class.java))
                 if (ids.isEmpty()) return
                 val health by lazy(healthPercent)
-                ids.groupBy { widgetHeight(manager.getAppWidgetOptions(it)) }.forEach { (height, sameHeightIds) ->
-                    manager.updateAppWidget(sameHeightIds.toIntArray(), buildViews(app, reading, height) { health })
+                for (id in ids) {
+                    manager.updateAppWidget(id, viewsFor(app, reading, manager.getAppWidgetOptions(id)) { health })
                 }
             }.onFailure { error ->
                 Log.w(TAG, "Failed to update widget views", error)

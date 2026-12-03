@@ -275,5 +275,5 @@
     <string name="widget_cd_level">Уровень заряда %1$s</string>
     <string name="widget_temp_label">Температура %1$s</string>
     <string name="widget_health_label">Здоровье ~%1$d%%</string>
-    <string name="widget_preview_detail">Разряд · 14:30 · Температура 31,4 °C · Здоровье ~94%</string>
+    <string name="widget_preview_detail" formatted="false">Здоровье ~94% · 14:30</string>
 </resources>

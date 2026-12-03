@@ -1,15 +1,20 @@
 package dev.voltra
 
 import android.app.Application
+import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.res.Configuration
+import android.os.Bundle
+import android.util.SizeF
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.RemoteViews
 import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.After
 import org.junit.Before
@@ -79,7 +84,7 @@ class WidgetViewsTest {
                         fontScale = scale
                     }
                     val localized = context.createConfigurationContext(config)
-                    for ((width, height) in listOf(110 to 72, 145 to 91, 180 to 110)) {
+                    for ((width, height) in listOf(110 to 72, 128 to 82, 145 to 91, 162 to 101, 180 to 110)) {
                         val host = FrameLayout(localized)
                         val live = BatteryWidget.buildViews(localized, reading(level = 100), height) { 94 }
                             .apply(localized, host)
@@ -99,11 +104,11 @@ class WidgetViewsTest {
                             assertTextInside(root, level, message)
                             val detail = root.findViewById<TextView>(R.id.widget_detail)
                             if (surface == "live") {
-                                val expectedLines = if (height == 72) 1 else if (height == 91) 2 else 3
+                                val expectedLines = if (height < 90) 1 else if (height < 110) 2 else 3
                                 assertEquals(message, expectedLines, detail.maxLines)
                                 assertTextInside(root, detail, message)
                             } else {
-                                assertPickerDetail(localized, root, detail, height, message)
+                                assertPickerDetail(localized, root, detail, width, message)
                             }
                         }
                     }
@@ -113,27 +118,17 @@ class WidgetViewsTest {
     }
 
     /**
-     * The picker's detail fills the height left under the level. At the default 180 by 110 dp it
-     * must show the whole localized line, health estimate included; at smaller sizes it may drop
-     * trailing lines but never leaves its box or the card.
+     * The picker shows one line, so no line can be sliced by the card edge at any size: the line is
+     * whole or ends in an ellipsis, and from 145 dp wide it holds the whole health estimate.
      */
-    private fun assertPickerDetail(context: Context, root: View, detail: TextView, height: Int, message: String) {
-        assertTrue(message, detail.top >= root.paddingTop && detail.bottom <= root.height - root.paddingBottom)
+    private fun assertPickerDetail(context: Context, root: View, detail: TextView, width: Int, message: String) {
         val layout = detail.layout
-        val room = detail.height - detail.totalPaddingTop - detail.totalPaddingBottom
-        val visibleLines = (0 until layout.lineCount).count { layout.getLineBottom(it) <= room }
-        assertTrue(message, visibleLines >= 1)
-        val x = detail.left + detail.totalPaddingLeft
-        for (line in 0 until visibleLines) {
-            assertTrue(message, x + layout.getLineLeft(line) >= root.paddingLeft)
-            assertTrue(message, x + layout.getLineRight(line) <= root.width - root.paddingRight)
-        }
-        if (height == 110) {
-            assertEquals(message, context.getString(R.string.widget_preview_detail), detail.text.toString())
-            assertEquals(message, layout.lineCount, visibleLines)
-            assertEquals(message, 0, (0 until layout.lineCount).sumOf { layout.getEllipsisCount(it) })
-            assertTrue(message, detail.text.toString().contains(context.getString(R.string.widget_health_label, 94)))
-        }
+        assertEquals(message, 1, layout.lineCount)
+        assertTextInside(root, detail, message)
+        val estimate = context.getString(R.string.widget_health_label, 94)
+        assertTrue(message, detail.text.toString().startsWith(estimate))
+        val shown = if (layout.getEllipsisCount(0) == 0) detail.text.length else layout.getEllipsisStart(0)
+        if (width >= 145) assertTrue("$message shows $shown characters", shown >= estimate.length)
     }
 
     private fun exact(size: Int) = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY)
@@ -162,6 +157,37 @@ class WidgetViewsTest {
         val minimal = inflate(reading(temperature = null), health = null).findViewById<TextView>(R.id.widget_detail)
         assertFalse(minimal.text.toString().contains("Health"))
         assertFalse(minimal.text.toString().contains("Temp"))
+    }
+
+    private fun options(minHeight: Int, sizes: List<SizeF>? = null) = Bundle().apply {
+        putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, minHeight)
+        if (sizes != null) putParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES, ArrayList(sizes))
+    }
+
+    private fun detailOf(views: RemoteViews): String =
+        views.apply(context, FrameLayout(context)).findViewById<TextView>(R.id.widget_detail).text.toString()
+
+    @Test
+    @Config(sdk = [34])
+    fun largerHostConfigurationKeepsDetailWhenACompactOneExists() {
+        // One instance with a 180x110 and a 260x80 configuration, the lower bound being 80.
+        val options = options(80, listOf(SizeF(180f, 110f), SizeF(260f, 80f)))
+        val sized = requireNotNull(BatteryWidget.viewsBySize(context, reading(), options) { 94 })
+        assertEquals(setOf(SizeF(180f, 110f), SizeF(260f, 80f)), sized.keys)
+        val large = detailOf(requireNotNull(sized[SizeF(180f, 110f)]))
+        assertTrue(large, large.contains("Temp 31.4 °C") && large.contains("Health ~94%"))
+        val compact = detailOf(requireNotNull(sized[SizeF(260f, 80f)]))
+        assertFalse(compact, compact.contains("Temp") || compact.contains("Health"))
+        assertNotNull(BatteryWidget.viewsFor(context, reading(), options) { 94 })
+    }
+
+    @Test
+    fun hostThatReportsNoSizesFallsBackToTheGuaranteedMinimumHeight() {
+        val compact = detailOf(BatteryWidget.viewsFor(context, reading(), options(80)) { 94 })
+        assertFalse(compact, compact.contains("Temp") || compact.contains("Health"))
+        val tall = detailOf(BatteryWidget.viewsFor(context, reading(), options(110)) { 94 })
+        assertTrue(tall, tall.contains("Temp 31.4 °C") && tall.contains("Health ~94%"))
+        assertEquals(null, BatteryWidget.viewsBySize(context, reading(), options(110)) { 94 })
     }
 
     @Test

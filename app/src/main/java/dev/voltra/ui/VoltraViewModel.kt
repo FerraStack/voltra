@@ -75,6 +75,13 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
     private val repository: BatteryRepository = BatteryRepository.getInstance(app)
     private val snapshotRevision = AtomicInteger(0)
 
+    /**
+     * Where [refresh] reads a snapshot from. Instrumentation replaces it to drive a failing, delayed
+     * or stale read deterministically; each refresh captures the value current when it starts.
+     */
+    @Volatile
+    internal var snapshotSource: () -> BatterySnapshot = { repository.snapshot() }
+
     private val _uiState = MutableStateFlow(loadInitialState())
     val uiState: StateFlow<VoltraUiState> = _uiState.asStateFlow()
 
@@ -194,8 +201,9 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
         if (userInitiated) {
             _uiState.update { it.copy(isRefreshing = true) }
         }
+        val read = snapshotSource
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { repository.snapshot() } }
+            val result = withContext(Dispatchers.IO) { runCatching { read() } }
             result.onSuccess { snapshot ->
                 if (revision == snapshotRevision.get() && !_uiState.value.retentionBusy) {
                     _uiState.update { state ->

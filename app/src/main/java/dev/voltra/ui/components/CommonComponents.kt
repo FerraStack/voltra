@@ -68,6 +68,7 @@ fun Panel(
 fun SectionLabel(
     value: String,
     modifier: Modifier = Modifier,
+    isHeading: Boolean = false,
 ) {
     Text(
         text = value,
@@ -75,7 +76,7 @@ fun SectionLabel(
         fontSize = 11.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = 1.4.sp,
-        modifier = modifier,
+        modifier = if (isHeading) modifier.semantics { heading() } else modifier,
     )
 }
 
@@ -154,8 +155,6 @@ fun MetricCard(
             text = title,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 13.sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
         )
         Text(
             text = value,
@@ -167,8 +166,6 @@ fun MetricCard(
             text = hint,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 11.sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
         )
     }
 }

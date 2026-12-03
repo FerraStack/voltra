@@ -12,15 +12,11 @@
         style="@style/Widget.Voltra.Level"
         android:text="@string/widget_preview_level" />
 
-    <!-- The picker cannot choose a line count from the widget size, so the detail takes the height
-         left below the level: three lines at the default 3x2 cell (health estimate included), one
-         line at the 110 by 72 dp minimum, where the level stays whole above it. -->
+    <!-- The picker cannot choose a line count from the widget size, and a taller or shorter card
+         would slice a partly fitting second or third line. One line is whole at every size from
+         110 by 72 dp up: the estimate comes first, and only the time after it may be ellipsized. -->
     <TextView
         android:id="@+id/widget_detail"
         style="@style/Widget.Voltra.Detail"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:gravity="top"
-        android:maxLines="3"
         android:text="@string/widget_preview_detail" />
 </LinearLayout>

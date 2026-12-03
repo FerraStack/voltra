@@ -11,29 +11,84 @@ echo no | avdmanager create avd -n voltra-ui-audit -k "$image" --device pixel_6
 port=5556
 device="emulator-$port"
 export ANDROID_SERIAL="$device"
+
+# Everything below this directory is uploaded by the workflow even when this script fails.
+output="$RUNNER_TEMP/voltra-ui-audit"
+mkdir -p "$output"
+emulator_log="$output/emulator.log"
+: >"$emulator_log"
+
+# The Gradle daemon of the build step is no longer needed and holds memory the emulator wants.
+./gradlew --stop >/dev/null 2>&1 || true
+
+adb start-server
 # Reserve this serial for the emulator owned by this job.
 if adb devices | cut -f1 | grep -Fxq "$device"; then
     echo "The audit emulator serial is already in use" >&2
     exit 1
 fi
 
-emulator_log="$RUNNER_TEMP/voltra-emulator.log"
-"$ANDROID_HOME/emulator/emulator" -avd voltra-ui-audit -port "$port" -no-window -gpu swiftshader_indirect \
-    -no-audio -no-boot-anim -no-snapshot -camera-front none -camera-back none >"$emulator_log" 2>&1 &
-emulator_pid=$!
-trap 'kill "$emulator_pid" 2>/dev/null || true; wait "$emulator_pid" 2>/dev/null || true' EXIT
+emulator_pid=
+stop_emulator() {
+    if [[ -n $emulator_pid ]]; then
+        timeout 20 adb -s "$device" emu kill >/dev/null 2>&1 || true
+        kill "$emulator_pid" 2>/dev/null || true
+        wait "$emulator_pid" 2>/dev/null || true
+        emulator_pid=
+    fi
+}
+on_exit() {
+    local status=$?
+    if ((status != 0)); then
+        echo "::group::emulator log (last 80 lines)"
+        tail -80 "$emulator_log" || true
+        echo "::endgroup::"
+        timeout 30 adb -s "$device" logcat -d -t 3000 >"$output/logcat.txt" 2>&1 || true
+    fi
+    stop_emulator
+}
+trap on_exit EXIT
 
-timeout 90 adb wait-for-device
-for attempt in {1..60}; do
-    if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
+start_emulator() {
+    echo "--- emulator start, attempt $1 ($(date -u +%H:%M:%S))" >>"$emulator_log"
+    "$ANDROID_HOME/emulator/emulator" -avd voltra-ui-audit -port "$port" -no-window -gpu swiftshader_indirect \
+        -no-audio -no-boot-anim -no-snapshot -camera-front none -camera-back none >>"$emulator_log" 2>&1 &
+    emulator_pid=$!
+}
+
+# A cold boot without a snapshot can take several minutes on a hosted runner. Wait for adb to see
+# the device and for the system to finish booting under one deadline, and report why on failure.
+wait_for_boot() {
+    local deadline=$((SECONDS + 420))
+    while ((SECONDS < deadline)); do
+        if ! kill -0 "$emulator_pid" 2>/dev/null; then
+            echo "The emulator process exited before the system booted" >&2
+            return 1
+        fi
+        if [[ $(timeout 10 adb -s "$device" get-state 2>/dev/null || true) == device ]] &&
+            [[ $(timeout 10 adb -s "$device" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true) == 1 ]]; then
+            return 0
+        fi
+        sleep 3
+    done
+    echo "The emulator did not finish booting within 420 seconds" >&2
+    return 1
+}
+
+booted=
+for attempt in 1 2 3; do
+    start_emulator "$attempt"
+    if wait_for_boot; then
+        booted=yes
         break
     fi
-    if ! kill -0 "$emulator_pid" || [[ $attempt == 60 ]]; then
-        tail -60 "$emulator_log"
-        exit 1
-    fi
-    sleep 2
+    stop_emulator
+    adb kill-server || true
+    adb start-server
 done
+if [[ -z $booted ]]; then
+    exit 1
+fi
 
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
@@ -46,8 +101,6 @@ adb shell wm density 160
 adb install -g app/build/outputs/apk/debug/app-debug.apk
 adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 
-output="$RUNNER_TEMP/voltra-ui-audit"
-mkdir -p "$output"
 for viewport in 360x800 540x900 720x960 800x360; do
     adb shell wm size "$viewport"
     for language in en ru; do
@@ -61,7 +114,7 @@ for viewport in 360x800 540x900 720x960 800x360; do
                 name="${viewport}-${language}-${theme}-${scale/./}"
                 log="$output/$name.log"
                 echo "::group::$name"
-                timeout 65 adb shell am instrument -w -e class dev.voltra.UiAuditScreenshotTest#renderChangedScreens \
+                timeout 120 adb shell am instrument -w -e class dev.voltra.UiAuditScreenshotTest#renderChangedScreens \
                     -e auditProfile "$name" -e auditLocale "$language" -e auditTheme "$theme" \
                     -e auditFont "$scale" -e auditWidth "${viewport%x*}" \
                     dev.voltra.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
@@ -78,7 +131,7 @@ for viewport in 360x800 540x900 720x960 800x360; do
 done
 
 # Changed paths on a 360 dp phone: retry, Back, scroll per tab, switch rows, buttons, headings, chart
-# ticks, Health wording and live rotation, with matching and mismatched app and system themes.
+# ticks, Health wording and rotation of an open activity, with matching and mismatched app and system themes.
 adb shell wm size 360x800
 for language in en ru; do
     adb shell cmd locale set-app-locales dev.voltra --user 0 --locales "$language"
@@ -98,7 +151,7 @@ for language in en ru; do
             dev.voltra.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
         adb exec-out run-as dev.voltra tar -C files -cf - "ui-audit/$name" | tar -xf - -C "$output"
         grep -Fq 'OK (1 test)' "$log"
-        test "$(find "$output/ui-audit/$name" -name '*.png' | wc -l)" -eq 12
+        test "$(find "$output/ui-audit/$name" -name '*.png' | wc -l)" -eq 13
         echo "::endgroup::"
     done
 done

@@ -101,7 +101,7 @@ fun SettingsScreen(
         ) {
             // 1. Battery & Calibration
             Panel {
-                SectionLabel(stringResource(R.string.settings_group_battery).uppercase())
+                SectionLabel(stringResource(R.string.settings_group_battery).uppercase(), isHeading = true)
                 Spacer(Modifier.height(12.dp))
                 Text(
                     text = stringResource(R.string.settings_design_helper),
@@ -170,7 +170,7 @@ fun SettingsScreen(
 
             // 2. Monitoring
             Panel {
-                SectionLabel(stringResource(R.string.settings_group_monitoring).uppercase())
+                SectionLabel(stringResource(R.string.settings_group_monitoring).uppercase(), isHeading = true)
                 Spacer(Modifier.height(12.dp))
                 SettingToggleRow(
                     title = stringResource(R.string.settings_continuous_title),
@@ -207,7 +207,7 @@ fun SettingsScreen(
 
             // 3. Alerts
             Panel {
-                SectionLabel(stringResource(R.string.settings_group_alerts).uppercase())
+                SectionLabel(stringResource(R.string.settings_group_alerts).uppercase(), isHeading = true)
                 Spacer(Modifier.height(12.dp))
                 if (state.notificationsBlocked) {
                     Column(
@@ -313,7 +313,7 @@ fun SettingsScreen(
 
             // 4. Appearance & Units
             Panel {
-                SectionLabel(stringResource(R.string.settings_group_appearance).uppercase())
+                SectionLabel(stringResource(R.string.settings_group_appearance).uppercase(), isHeading = true)
                 Spacer(Modifier.height(12.dp))
                 Text(
                     text = stringResource(R.string.settings_theme_title),
@@ -370,7 +370,7 @@ fun SettingsScreen(
 
             // 5. History & Data
             Panel {
-                SectionLabel(stringResource(R.string.settings_group_history).uppercase())
+                SectionLabel(stringResource(R.string.settings_group_history).uppercase(), isHeading = true)
                 Spacer(Modifier.height(12.dp))
                 Text(
                     text = stringResource(R.string.settings_retention_title, retentionDays),
@@ -429,7 +429,7 @@ fun SettingsScreen(
 
             // 6. About
             Panel {
-                SectionLabel(stringResource(R.string.settings_group_about).uppercase())
+                SectionLabel(stringResource(R.string.settings_group_about).uppercase(), isHeading = true)
                 Spacer(Modifier.height(10.dp))
                 Text(
                     text = "${stringResource(R.string.app_name)} · ${stringResource(R.string.about_version, BuildConfig.VERSION_NAME)}",

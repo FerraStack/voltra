@@ -32,13 +32,17 @@ import dev.voltra.ui.components.ChartMetric
 import dev.voltra.ui.theme.VoltraDarkColorScheme
 import dev.voltra.ui.theme.VoltraLightColorScheme
 import java.io.File
+import java.io.IOException
 import java.util.TimeZone
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeNotNull
@@ -58,6 +62,7 @@ class UiAuditScreenshotTest {
     private lateinit var revision: AtomicInteger
     private lateinit var active: MutableState<Boolean>
     private lateinit var frames: File
+    private lateinit var defaultSource: () -> BatterySnapshot
 
     @Test
     fun renderChangedScreens() {
@@ -132,11 +137,12 @@ class UiAuditScreenshotTest {
     }
 
     /**
-     * Changed paths that the direct-state captures above skip: retry after a failed first read,
-     * Back, per-tab scroll, the switch rows, the export and clear row, section headings and chart
-     * ticks that must not be cut, the Health estimate wording, an app theme that differs from the
-     * system theme, and rotation of an open activity. Input goes through real touches and the
-     * system Back action, not through view model calls.
+     * Changed paths that the direct-state captures above skip: a failing first read and the Retry
+     * button, Back, per-tab scroll, the switch rows, the export and clear row, section headings and
+     * chart ticks that must not be cut or off their grid lines, the Health estimate wording, an app
+     * theme that differs from the system theme, and rotation of an open activity. Input goes through
+     * real touches and the system Back action. Reads of the battery are driven through the view
+     * model's own refresh, with controlled failing, delayed and stale results.
      */
     @Test
     fun exerciseChangedPaths() {
@@ -174,122 +180,199 @@ class UiAuditScreenshotTest {
                 windowBackground is ColorDrawable && windowBackground.color == scheme.background.toArgb(),
             )
             val fixtureSnapshot = requireNotNull(states.value.snapshot)
+            val gauge = activity.getString(R.string.cd_charge_gauge, "100%", activity.getString(R.string.state_on_battery))
+            val settingsNav = activity.getString(R.string.nav_settings)
+            val healthNav = activity.getString(R.string.nav_health)
+            val exportLabel = activity.getString(R.string.action_export_csv)
+            val clearLabel = activity.getString(R.string.action_clear_history)
 
-            // Retry after a failed first read goes through a real touch and a real repository read.
-            onMain { states.value = states.value.copy(snapshot = null, loadFailed = true) }
-            captureAfter("p00-retry-failed", activity.getString(R.string.load_failed_message))
-            tapText(activity.getString(R.string.action_retry), exact = true)
+            // A first read that fails, through the view model's own refresh, and then the real
+            // Retry button: once while the read still fails, and once after it succeeds.
+            val reads = AtomicInteger()
+            val retry = activity.getString(R.string.action_retry)
+            val loadFailed = activity.getString(R.string.load_failed_message)
+            onMain {
+                active.value = false
+                // Reads begun earlier (startup, resume) can no longer apply their results.
+                revision.incrementAndGet()
+                model.snapshotSource = {
+                    reads.incrementAndGet()
+                    throw IOException("Controlled first read failure")
+                }
+                states.value = states.value.copy(snapshot = null, loadFailed = false, isRefreshing = false)
+                model.refresh()
+            }
+            await("The failed first read was not reported") { states.value.loadFailed }
+            assertNull("A failed first read left a snapshot", states.value.snapshot)
+            assertEquals("The first read ran more than once", 1, reads.get())
+            captureAfter("p00-retry-failed", loadFailed)
+            tapText(retry, exact = true)
+            await("The retry did not read again") { reads.get() == 2 && !states.value.isRefreshing }
+            assertTrue(
+                "A failed retry cleared the failure",
+                states.value.loadFailed && states.value.snapshot == null,
+            )
+            show(loadFailed)
+            onMain { model.snapshotSource = { fixtureSnapshot } }
+            tapText(retry, exact = true)
             await("Retry did not recover from the failed read") {
                 states.value.snapshot != null && !states.value.loadFailed
             }
-            show(activity.getString(R.string.nav_settings), exact = true)
+            assertSame("Retry did not install the repository snapshot", fixtureSnapshot, states.value.snapshot)
+            onMain { model.snapshotSource = defaultSource }
+            show(gauge, scroll = true, asDescription = true)
             capture("p01-retry-recovered")
             applyFixture(fixtureState(dark, fixtureSnapshot))
 
             // Back from a tab returns to Overview and keeps the app open.
-            tapNav(activity.getString(R.string.nav_settings))
+            tapNav(settingsNav)
             await("Settings tab was not selected") { states.value.selectedTab == NavDestination.SETTINGS }
             assertTrue(automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
             await("Back did not return to Overview") { states.value.selectedTab == NavDestination.OVERVIEW }
             idle()
             assertFalse("Back left the app", activity.isFinishing)
-            captureAfter(
-                "p02-back-overview",
-                activity.getString(R.string.cd_charge_gauge, "100%", activity.getString(R.string.state_on_battery)),
-                scroll = true,
-            )
+            show(gauge, scroll = true, asDescription = true)
+            capture("p02-back-overview")
 
-            // Each tab keeps its own scroll position.
-            val clearLabel = activity.getString(R.string.action_clear_history)
-            tapNav(activity.getString(R.string.nav_settings))
+            // Each tab keeps its own scroll position: leave Settings at its bottom and come back.
+            tapNav(settingsNav)
             await("Settings tab was not selected") { states.value.selectedTab == NavDestination.SETTINGS }
+            scrollToEdge(top = false)
             val clearTop = bounds(show(clearLabel, scroll = true, exact = true)).top
-            tapNav(activity.getString(R.string.nav_health))
+            tapNav(healthNav)
             await("Health tab was not selected") { states.value.selectedTab == NavDestination.HEALTH }
-            tapNav(activity.getString(R.string.nav_settings))
+            tapNav(settingsNav)
             await("Settings tab was not selected") { states.value.selectedTab == NavDestination.SETTINGS }
             val clearAgain = bounds(show(clearLabel, exact = true)).top
             assertTrue("Settings scroll was lost: $clearTop -> $clearAgain", abs(clearTop - clearAgain) <= 2)
 
+            // Section titles on Settings are headings that assistive technology can jump between.
+            scrollToEdge(top = true)
+            for (group in listOf(
+                R.string.settings_group_battery, R.string.settings_group_monitoring, R.string.settings_group_alerts,
+                R.string.settings_group_appearance, R.string.settings_group_history, R.string.settings_group_about,
+            )) {
+                val title = activity.getString(group).uppercase()
+                assertTrue("'$title' is not a heading", show(title, scroll = true, exact = true).isHeading)
+            }
+
             // Each switch row is one target that toggles from its title.
             val switchTitle = activity.getString(R.string.settings_background_title)
-            val row = show(switchTitle, scroll = true)
-            assertTrue("The switch row is not a single checkable target", row.isCheckable)
-            val viewport = nodes().filter { it.isScrollable }.map(::bounds).maxByOrNull { it.height() }
-            assertNotNull(viewport)
-            assertTrue("The switch row covers only its switch", bounds(row).width() * 10 >= viewport!!.width() * 6)
+            scrollToEdge(top = true)
+            show(switchTitle, scroll = true)
+            val row = control(switchTitle) { it.isCheckable }
+            val scrollArea = requireNotNull(scrollViewport())
+            assertTrue(
+                "The switch row covers only its switch",
+                bounds(row).width() * 10 >= scrollArea.width() * 6,
+            )
             val wasChecked = row.isChecked
+            val rowBounds = bounds(row)
             capture("p03-switch-before")
-            tap(bounds(row).centerX(), bounds(row).centerY())
+            tap(rowBounds.centerX(), rowBounds.centerY())
             await("The switch row did not toggle from its title") {
-                show(switchTitle).isChecked != wasChecked
+                runCatching { control(switchTitle) { it.isCheckable }.isChecked != wasChecked }.getOrDefault(false)
             }
             capture("p04-switch-after")
-            tap(bounds(row).centerX(), bounds(row).centerY())
-            await("The switch row did not toggle back") { show(switchTitle).isChecked == wasChecked }
+            tap(rowBounds.centerX(), rowBounds.centerY())
+            await("The switch row did not toggle back") {
+                runCatching { control(switchTitle) { it.isCheckable }.isChecked == wasChecked }.getOrDefault(false)
+            }
 
             // Export and clear buttons keep equal heights with whole labels.
-            val exportLabel = activity.getString(R.string.action_export_csv)
-            val export = show(exportLabel, scroll = true, exact = true)
-            val clear = show(clearLabel, scroll = true, exact = true)
-            val exportBounds = bounds(show(exportLabel, exact = true))
+            scrollToEdge(top = false)
+            show(exportLabel, scroll = true, exact = true)
+            show(clearLabel, scroll = true, exact = true)
+            val exportButton = control(exportLabel, exact = true) { it.isClickable && !it.isCheckable }
+            val clearButton = control(clearLabel, exact = true) { it.isClickable && !it.isCheckable }
             assertTrue(
-                "Export and clear buttons differ in height: ${exportBounds.height()} vs ${bounds(clear).height()}",
-                abs(exportBounds.height() - bounds(clear).height()) <= 1,
+                "Export and clear buttons differ in height: ${bounds(exportButton).height()} vs ${bounds(clearButton).height()}",
+                abs(bounds(exportButton).height() - bounds(clearButton).height()) <= 1,
             )
-            assertNotNull(export)
             capture("p05-settings-export-clear")
 
             // Section headings are whole, in both lines of the History and Health tabs.
             select(NavDestination.HISTORY)
+            scrollToEdge(top = true)
             assertWhole(show(activity.getString(R.string.section_speed), scroll = true, exact = true), 20f, bold = true)
             assertWhole(show(activity.getString(R.string.section_speed_sub), scroll = true, exact = true), 12f, bold = false)
             show(activity.getString(R.string.section_speed), scroll = true, exact = true)
             capture("p06-history-heading")
 
-            // Signed four-digit ticks are whole on the Current chart.
+            // Signed four-digit ticks are whole on the Current chart and sit on their grid lines.
             val currents = Triple(-900, -1200, -900)
             applyFixture(fixtureState(dark, fixture(currentsMa = currents), ChartMetric.CURRENT))
             select(NavDestination.HISTORY)
+            scrollToEdge(top = true)
             val (low, high) = ChartMetric.CURRENT.bounds(
                 listOf(currents.first, currents.second, currents.third).map { it.toFloat() },
                 TemperatureUnit.CELSIUS,
             )
-            val lowTick = ChartMetric.CURRENT.formatAxis(low)
-            val highTick = ChartMetric.CURRENT.formatAxis(high)
-            assertWhole(show(highTick, scroll = true, exact = true), 10f, bold = false)
-            assertWhole(show(lowTick, scroll = true, exact = true), 10f, bold = false)
+            // Top to bottom: high, middle, low.
+            val currentTicks = listOf(high, (low + high) / 2f, low).map(ChartMetric.CURRENT::formatAxis)
+            val currentChart = activity.getString(R.string.chart_label_current)
+            show(currentChart, scroll = true, asDescription = true)
+            assertWhole(show(currentTicks[0], exact = true), 10f, bold = false)
+            assertWhole(show(currentTicks[2], exact = true), 10f, bold = false)
+            assertTicksOnGrid(show(currentChart, asDescription = true), currentTicks)
             capture("p07-history-current-ticks")
 
             // Health shows the capacity result as an estimate, known and unavailable.
             val measured = if (russian) "Измерено" else "Measured"
             val estimateLabel = activity.getString(R.string.metric_capacity_estimate)
+            val estimateHint = activity.getString(R.string.metric_capacity_hint)
             applyFixture(fixtureState(dark, fixture()))
             select(NavDestination.HEALTH)
-            val known = show(estimateLabel, scroll = true)
-            assertTrue(known.text.toString(), known.text.toString().contains(activity.getString(R.string.format_mah, 3888)))
+            showCard(estimateLabel, estimateHint)
+            val known = cardTexts(estimateLabel)
+            assertTrue(known.toString(), known.any { it.contains(activity.getString(R.string.format_mah, 3888)) })
+            assertTrue(known.toString(), known.any { it.contains(estimateHint) })
             assertTrue("An estimate is still labelled as measured", findNow(measured) == null)
+            findNow(estimateHint, exact = true)?.let { assertWhole(it, 11f, bold = false) }
             capture("p08-health-estimate-known")
             applyFixture(fixtureState(dark, fixture(capacityMah = null)))
             select(NavDestination.HEALTH)
-            val unknown = show(estimateLabel, scroll = true)
-            assertTrue(unknown.text.toString(), unknown.text.toString().contains(activity.getString(R.string.placeholder_dash)))
+            showCard(estimateLabel, estimateHint)
+            val unknown = cardTexts(estimateLabel)
+            assertTrue(unknown.toString(), unknown.any { it.contains(activity.getString(R.string.placeholder_dash)) })
+            assertTrue(unknown.toString(), unknown.any { it.contains(estimateHint) })
             assertTrue("An estimate is still labelled as measured", findNow(measured) == null)
+            findNow(estimateHint, exact = true)?.let { assertWhole(it, 11f, bold = false) }
             capture("p09-health-estimate-unavailable")
 
-            // Rotate the open activity: the view model survives, the tab and scroll stay.
+            // Rotate the open activity: the view model survives, the tab and the scroll stay.
+            val firstSection = activity.getString(R.string.settings_group_battery).uppercase()
             applyFixture(fixtureState(dark, fixtureSnapshot))
             select(NavDestination.SETTINGS)
-            show(exportLabel, scroll = true, exact = true)
-            rotate(UiAutomation.ROTATION_FREEZE_90, Configuration.ORIENTATION_LANDSCAPE, dark, fixtureSnapshot)
-            assertEquals(NavDestination.SETTINGS, states.value.selectedTab)
-            show(exportLabel, scroll = true, exact = true)
+            scrollToEdge(top = false)
             show(clearLabel, scroll = true, exact = true)
-            capture("p10-rotated-landscape")
-            rotate(UiAutomation.ROTATION_FREEZE_0, Configuration.ORIENTATION_PORTRAIT, dark, fixtureSnapshot)
+            assertFalse("Precondition: the first section is scrolled out", isShown(firstSection, exact = true))
+            rotate(UiAutomation.ROTATION_FREEZE_90, Configuration.ORIENTATION_LANDSCAPE, fixtureSnapshot)
+            // Before any scroll after the rotation: still Settings, and not reset to the top.
             assertEquals(NavDestination.SETTINGS, states.value.selectedTab)
-            show(exportLabel, scroll = true, exact = true)
+            assertFalse("Rotation to landscape reset Settings to the top", isShown(firstSection, exact = true))
+            capture("p10-rotated-landscape")
+            scrollToEdge(top = false)
+            assertFalse("Precondition: the first section is scrolled out", isShown(firstSection, exact = true))
+            rotate(UiAutomation.ROTATION_FREEZE_0, Configuration.ORIENTATION_PORTRAIT, fixtureSnapshot)
+            assertEquals(NavDestination.SETTINGS, states.value.selectedTab)
+            assertFalse("Rotation to portrait reset Settings to the top", isShown(firstSection, exact = true))
             capture("p11-rotated-portrait")
+
+            // The capacity chart needs two qualifying charges; its ticks sit on its grid lines.
+            applyFixture(fixtureState(dark, fixture(charges = true)))
+            select(NavDestination.HEALTH)
+            scrollToEdge(top = true)
+            val capacities = requireNotNull(states.value.snapshot).sessions.mapNotNull { it.capacity }.takeLast(10)
+            assertTrue("The fixture has no capacity chart: $capacities", capacities.size >= 2)
+            val capacityChart = activity.getString(R.string.cd_capacity_chart, capacities.size, capacities.last())
+            val capacityLow = capacities.min() * 0.9f
+            val capacityHigh = (capacities.max() * 1.1f).coerceAtLeast(capacityLow + 1f)
+            val capacityTicks = listOf(capacityHigh, (capacityLow + capacityHigh) / 2f, capacityLow).map { "${it.toInt()}" }
+            show(capacityChart, scroll = true, asDescription = true)
+            for (tick in capacityTicks) show(tick, exact = true)
+            assertTicksOnGrid(show(capacityChart, asDescription = true), capacityTicks)
+            capture("p12-health-capacity-chart")
         } finally {
             automation.setRotation(UiAutomation.ROTATION_FREEZE_0)
             onMain { activity.finish() }
@@ -298,7 +381,7 @@ class UiAuditScreenshotTest {
     }
 
     /** Rotates the open activity and waits for the new instance, which shares the same view model. */
-    private fun rotate(rotation: Int, orientation: Int, dark: Boolean, fixtureSnapshot: BatterySnapshot) {
+    private fun rotate(rotation: Int, orientation: Int, fixtureSnapshot: BatterySnapshot) {
         val monitor = runner.addMonitor(MainActivity::class.java.name, null, false)
         try {
             assertTrue("Could not rotate the display", automation.setRotation(rotation))
@@ -312,15 +395,105 @@ class UiAuditScreenshotTest {
         await("The rotated activity is not in the requested orientation") {
             activity.resources.configuration.orientation == orientation
         }
+        // The new activity restarts its own refresh loop on resume; stop it and restore the fixture
+        // readings under the tab the user was on, without touching the scroll position.
         attach()
-        // The new activity restarts its own refresh loop on resume; stop and invalidate it, then
-        // restore the fixture readings under the tab the user was on.
-        onMain {
-            active.value = false
-            revision.incrementAndGet()
-            states.value = states.value.copy(snapshot = fixtureSnapshot, loadFailed = false)
+        applyFixture(states.value.copy(snapshot = fixtureSnapshot, loadFailed = false))
+    }
+
+    private fun scrollViewport(): Rect? =
+        nodes().filter { it.isScrollable }.map(::bounds).maxByOrNull { it.height() }?.takeIf { it.height() >= 80 }
+
+    /**
+     * Scrolls to the top or the bottom of the current screen by swiping until what is on screen stops
+     * changing, so a later search starts from a known end instead of from wherever the last one stopped.
+     */
+    private fun scrollToEdge(top: Boolean) {
+        var previous = ""
+        repeat(16) {
+            idle()
+            val viewport = scrollViewport() ?: return
+            val signature = nodes().filter { it.isVisibleToUser }
+                .joinToString("|") { "${bounds(it).flattenToString()}${it.text ?: it.contentDescription}" }
+            if (signature == previous) return
+            previous = signature
+            swipe(viewport, up = top, smallStep = false)
         }
         idle()
+    }
+
+    /** True when the text is at least partly inside the scroll viewport, without scrolling. */
+    private fun isShown(text: String, exact: Boolean = false): Boolean {
+        val all = nodes()
+        val match = find(all, text, asDescription = false, exact = exact) ?: return false
+        val viewport = all.filter { it.isScrollable }.map(::bounds).maxByOrNull { it.height() } ?: return true
+        return Rect.intersects(viewport, bounds(match))
+    }
+
+    /**
+     * The smallest node that satisfies [predicate] and holds the centre of the text [label]. Compose
+     * exports text and state from separate nodes, so a control is found by where its text is, not by
+     * expecting one node to carry both.
+     */
+    private fun control(
+        label: String,
+        exact: Boolean = false,
+        predicate: (AccessibilityNodeInfo) -> Boolean,
+    ): AccessibilityNodeInfo {
+        val box = bounds(show(label, exact = exact))
+        return nodes()
+            .filter { it.isVisibleToUser && predicate(it) && bounds(it).contains(box.centerX(), box.centerY()) }
+            .minByOrNull { bounds(it).width().toLong() * bounds(it).height() }
+            ?: error("No control holds '$label' at ${box.flattenToString()}")
+    }
+
+    /** Scrolls until [label] and [hint] of one metric card are both whole on screen. */
+    private fun showCard(label: String, hint: String) {
+        scrollToEdge(top = true)
+        show(label, scroll = true)
+        show(hint, scroll = true)
+        show(label)
+    }
+
+    /**
+     * The texts of the metric card that holds [label]: the label's own text when the card is exported
+     * as one node, otherwise the texts below the nearest ancestor that holds a title, value and hint.
+     */
+    private fun cardTexts(label: String): List<String> {
+        val labelNode = findNow(label) ?: error("Not visible: $label")
+        if ((labelNode.text?.length ?: 0) > label.length) return listOf(labelNode.text.toString())
+        var node: AccessibilityNodeInfo? = labelNode
+        while (node != null) {
+            val texts = textsUnder(node)
+            if (texts.size >= 3) return texts
+            node = node.parent
+        }
+        error("No card around '$label'")
+    }
+
+    private fun textsUnder(node: AccessibilityNodeInfo): List<String> = buildList {
+        fun visit(current: AccessibilityNodeInfo) {
+            (current.text ?: current.contentDescription)?.let { add(it.toString()) }
+            for (i in 0 until current.childCount) current.getChild(i)?.let(::visit)
+        }
+        visit(node)
+    }
+
+    /**
+     * The three tick labels (top to bottom) are centred on the plot's grid lines: its top edge, its
+     * middle and its bottom edge. A label squeezed inside the plot's height misses them by half a line.
+     */
+    private fun assertTicksOnGrid(chart: AccessibilityNodeInfo, ticks: List<String>) {
+        val plot = bounds(chart)
+        val lines = listOf(plot.top, plot.top + plot.height() / 2, plot.bottom)
+        ticks.forEachIndexed { index, tick ->
+            val node = findNow(tick, exact = true) ?: error("Tick '$tick' is not visible")
+            val centre = bounds(node).centerY()
+            assertTrue(
+                "Tick '$tick' is centred at $centre but its grid line is at ${lines[index]}",
+                abs(centre - lines[index]) <= 3,
+            )
+        }
     }
 
     private fun await(message: String, timeoutMs: Long = 5_000L, condition: () -> Boolean) {
@@ -384,31 +557,47 @@ class UiAuditScreenshotTest {
                 .get(model) as MutableStateFlow<VoltraUiState>
             revision = VoltraViewModel::class.java.getDeclaredField("snapshotRevision").apply { isAccessible = true }
                 .get(model) as AtomicInteger
+            // The view model survives rotation; keep the real source from the first attachment.
+            if (!::defaultSource.isInitialized) defaultSource = model.snapshotSource
         }
     }
 
     /**
-     * Installs [state] and proves that no refresh begun earlier can replace its readings. The startup
-     * refresh and the activity's refresh do not set `isRefreshing`, so waiting on that flag does not
-     * cover them. Instead every refresh in flight is invalidated by the view model's own revision
-     * counter, and one more is started and invalidated in the same main-thread turn so that a real
-     * repository read is guaranteed to be in flight while the fixture is present.
+     * Installs [state] after proving that reads begun before it cannot replace its readings. Two
+     * reads are begun while the old state is current, one that will succeed with different data and
+     * one that will fail, each held back until the fixture is in place and then released. The method
+     * waits for each to finish (a read that finishes clears `isRefreshing`) and only then checks that
+     * the fixture is the same instance and that no failure was reported.
      */
     private fun applyFixture(state: VoltraUiState) {
+        val installed = requireNotNull(state.snapshot)
+        settleStaleRead(state, installed.copy(retentionDays = installed.retentionDays + 1))
+        settleStaleRead(state, null)
+        idle()
+    }
+
+    /** A stale read yields [stale], or fails when [stale] is null. */
+    private fun settleStaleRead(state: VoltraUiState, stale: BatterySnapshot?) {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
         onMain {
             active.value = false
-            model.refresh()
+            model.snapshotSource = {
+                started.countDown()
+                check(release.await(10, TimeUnit.SECONDS)) { "The controlled read was never released" }
+                stale ?: throw IOException("Controlled stale failure")
+            }
+            // Each refresh captures its source and revision here, before the fixture exists.
+            model.refresh(userInitiated = true)
+            model.snapshotSource = defaultSource
             revision.incrementAndGet()
-            states.value = state
+            states.value = state.copy(isRefreshing = true)
         }
-        val installed = states.value.snapshot
-        val until = SystemClock.uptimeMillis() + 750L
-        while (SystemClock.uptimeMillis() < until) {
-            SystemClock.sleep(50L)
-            assertSame("A stale refresh replaced the fixture readings", installed, states.value.snapshot)
-            assertFalse("A stale refresh reported a load failure", states.value.loadFailed)
-        }
-        idle()
+        assertTrue("The controlled read did not start", started.await(5, TimeUnit.SECONDS))
+        release.countDown()
+        await("The stale read did not finish") { !states.value.isRefreshing }
+        assertSame("A stale read replaced the fixture readings", state.snapshot, states.value.snapshot)
+        assertFalse("A stale read reported a load failure", states.value.loadFailed)
     }
 
     private fun fixtureState(
@@ -430,10 +619,15 @@ class UiAuditScreenshotTest {
         temperatureUnit = TemperatureUnit.FAHRENHEIT,
     )
 
-    /** [currentsMa] replaces the three sample currents (oldest, start, end) in milliamps. */
+    /**
+     * [currentsMa] replaces the three sample currents (oldest, start, end) in milliamps. [charges] adds
+     * two charging sessions whose charge counters give two valid capacity estimates (3800 and 3750
+     * mAh), which the Health capacity chart needs before it is drawn.
+     */
     private fun fixture(
         currentsMa: Triple<Int, Int, Int>? = null,
         capacityMah: Int? = 3888,
+        charges: Boolean = false,
     ): BatterySnapshot {
         val start = sample(NOW - 30 * 60_000L, 84, 32f, currentsMa?.second?.times(1000) ?: -420_000)
         val end = sample(NOW - 5 * 60_000L, 82, 33f, currentsMa?.third?.times(1000) ?: -420_000)
@@ -452,13 +646,34 @@ class UiAuditScreenshotTest {
                 observedScreenOn = 57, observedScreenOff = 183,
             ),
             observations = listOf(oldest, start, end),
-            sessions = listOf(BatterySession(start, end, charging = false, sampleCount = 2, peakTemperature = 33f)),
+            sessions = listOf(BatterySession(start, end, charging = false, sampleCount = 2, peakTemperature = 33f)) +
+                (if (charges) chargingSessions() else emptyList()),
             retentionDays = 30,
         )
     }
 
-    private fun sample(time: Long, level: Int, temp: Float, currentMicroamps: Int = -420_000) = Observation(
-        time = time, level = level, plugged = false, charging = false, counter = 3_000_000,
+    /** 20% to 60% on 1520 mAh of charge counter is 3800 mAh; 25% to 85% on 2250 mAh is 3750 mAh. */
+    private fun chargingSessions() = listOf(
+        BatterySession(
+            sample(NOW - 5 * 3_600_000L, 20, 25f, counter = 2_000_000),
+            sample(NOW - 4 * 3_600_000L, 60, 30f, counter = 3_520_000),
+            charging = true, sampleCount = 12, peakTemperature = 30f,
+        ),
+        BatterySession(
+            sample(NOW - 3 * 3_600_000L, 25, 25f, counter = 1_500_000),
+            sample(NOW - 2 * 3_600_000L, 85, 31f, counter = 3_750_000),
+            charging = true, sampleCount = 12, peakTemperature = 31f,
+        ),
+    )
+
+    private fun sample(
+        time: Long,
+        level: Int,
+        temp: Float,
+        currentMicroamps: Int = -420_000,
+        counter: Int = 3_000_000,
+    ) = Observation(
+        time = time, level = level, plugged = false, charging = false, counter = counter,
         temperature = temp, screenOn = true, plugType = 0, currentMicroamps = currentMicroamps, voltageMv = 4100,
     )
 
