@@ -1399,7 +1399,14 @@ class UiAuditScreenshotTest {
             (if (exact) candidate.toString() == text else candidate.contains(text))
     }
 
+    /**
+     * Every node of the active window, read afresh. The client side of the accessibility connection
+     * caches nodes, and after a scroll it was seen to return some nodes at their old positions and with
+     * their old text beside others at their new ones (the Settings page at 720x960), so the cache is
+     * cleared before each read. The call may not exist on an older platform; then the cache stays.
+     */
     private fun nodes(): List<AccessibilityNodeInfo> = buildList {
+        runCatching { automation.clearCache() }
         fun visit(node: AccessibilityNodeInfo) {
             add(node)
             for (i in 0 until node.childCount) node.getChild(i)?.let(::visit)
