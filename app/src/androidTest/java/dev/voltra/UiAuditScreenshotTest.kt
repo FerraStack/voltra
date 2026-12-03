@@ -39,6 +39,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
@@ -737,6 +738,13 @@ class UiAuditScreenshotTest {
         } finally {
             runner.removeMonitor(monitor)
         }
+        // The new activity reads the battery once when it resumes. That read is started after the activity
+        // is created, so the fixture is installed only once the activity has resumed: a read that begins
+        // after the fixture would not be discarded as stale.
+        await("The recreated activity did not resume", timeoutMs = 15_000L) {
+            activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        }
+        SystemClock.sleep(500L)
         idle()
         attach()
         applyFixture(states.value.copy(snapshot = fixtureSnapshot, loadFailed = false))
