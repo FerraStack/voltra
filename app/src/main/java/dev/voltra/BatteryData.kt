@@ -128,6 +128,8 @@ class BatteryRepository internal constructor(
     context: Context,
     private val history: HistoryStore,
     private val ownsStore: Boolean,
+    /** The clock that stamps every reading the recorder takes; a test puts it on its fixture clock. */
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     constructor(context: Context) : this(context, HistoryStore.getInstance(context), ownsStore = false)
 
@@ -147,6 +149,53 @@ class BatteryRepository internal constructor(
 
     @Synchronized
     fun observations(): List<Observation> = history.observations()
+
+    /** The sessions the History screen shows, with the source boundaries of [StoredRows.sessions]; the sessions CSV is written from these. */
+    @Synchronized
+    fun sessions(): List<BatterySession> = history.storedRows().sessions()
+
+    /** Test seam: runs first in [snapshot] with its `record` argument (a test can fail it). Always null in the app. */
+    @Volatile
+    internal var onSnapshot: ((Boolean) -> Unit)? = null
+
+    /**
+     * History plus the retention setting, for writing a backup file. Design capacity and other settings stay local.
+     * The file also says which source each reading comes from (this phone, or an import), so a phone that restores it
+     * never joins readings of two phones into one session ([StoredRows.sources]).
+     */
+    @Synchronized
+    fun backupContents(appVersion: String, now: Long = System.currentTimeMillis()): BackupContents {
+        val stored = history.storedRows()
+        return BackupContents(
+            formatVersion = HistoryBackup.FORMAT_VERSION,
+            schemaVersion = HistoryStore.SCHEMA_VERSION,
+            appVersion = appVersion,
+            createdMs = now,
+            retentionDays = history.retentionDays(),
+            samples = stored.observations,
+            sources = stored.sources,
+        )
+    }
+
+    @Synchronized
+    fun previewImport(contents: BackupContents, now: Long = System.currentTimeMillis()): ImportPreview =
+        HistoryBackup.preview(contents, history.observations(), history.retentionDays(), now)
+
+    /**
+     * Merges an already-validated backup into the history. Serialized with [sample] and [snapshot]; the store re-plans
+     * inside its transaction and refuses when the result differs from [expected], the outcome the user was shown. The
+     * capacity estimate is recomputed from the new history on next use.
+     */
+    @Synchronized
+    fun importHistory(
+        contents: BackupContents,
+        expected: ImportOutcome? = null,
+        now: Long = System.currentTimeMillis(),
+    ): ImportOutcome {
+        val result = history.importSamples(contents.samples, contents.retentionDays, now, expected, contents.sources)
+        invalidateCapacityCache()
+        return result
+    }
 
     val designCapacity: Int
         get() = prefs.getInt(KEY_DESIGN, 0)
@@ -224,7 +273,7 @@ class BatteryRepository internal constructor(
         val design = designCapacity
         if (design !in 500..50000) return null
         if (!capacityCacheValid) {
-            val computed = Sessions.capacity(Sessions.group(history.observations()))
+            val computed = Sessions.capacity(Sessions.group(history.storedRows().localObservations))
             updateCapacityCache(computed)
         }
         return BatteryMath.health(cachedCapacityMah, design)
@@ -284,11 +333,20 @@ class BatteryRepository internal constructor(
             },
             technology = intent?.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY)?.takeIf { it.isNotBlank() },
             plugType = plugged,
+            time = clock(),
         )
     }
 
-    private fun sampleInternal(): Reading {
+    /**
+     * Reads the battery now. With [record] false that is all it does: nothing is saved, no alert is evaluated and the
+     * charging bookkeeping is left for the next recorded reading, so a caller that must not change the history (the
+     * refresh after an import, whose summary promised the dates the history would cover) can still show a reading.
+     */
+    @Synchronized
+    private fun sampleInternal(record: Boolean = true): Reading {
         val reading = readBattery()
+        if (!record) return reading
+
         val chargingEnded = lastObservedCharging && !reading.charging
         if (lastObservedCharging != reading.charging) {
             lastObservedCharging = reading.charging
@@ -312,12 +370,20 @@ class BatteryRepository internal constructor(
         return reading
     }
 
+    /**
+     * The current reading and what the history says. Capacity and health are estimates about the battery in this
+     * phone, so they come from the rows this device recorded itself; sessions from an imported file stay in the
+     * history and its charts but never decide them. With [record] false nothing is written (see [sampleInternal]).
+     */
     @Synchronized
-    fun snapshot(): BatterySnapshot {
-        val reading = sampleInternal()
-        val observations = history.observations()
-        val sessions = Sessions.group(observations)
-        val capacity = Sessions.capacity(sessions)
+    fun snapshot(record: Boolean = true): BatterySnapshot {
+        onSnapshot?.invoke(record)
+        val reading = sampleInternal(record)
+        val stored = history.storedRows()
+        val observations = stored.observations
+        // Readings from different sources (this phone, an old phone's file) stay apart in every derived interval.
+        val sessions = stored.sessions()
+        val capacity = Sessions.capacity(Sessions.group(stored.localObservations))
         updateCapacityCache(capacity)
         val health = BatteryMath.health(capacity, designCapacity)
         BatteryWidget.update(app, reading) { health }
@@ -327,16 +393,16 @@ class BatteryRepository internal constructor(
                 remainingMinutes = Sessions.remaining(sessions, reading.level, reading.plugged),
                 capacityMah = capacity,
                 healthPercent = health,
-                screenOnMinutes = Sessions.screenRemaining(observations, reading.level, reading.plugged, true),
-                screenOffMinutes = Sessions.screenRemaining(observations, reading.level, reading.plugged, false),
+                screenOnMinutes = Sessions.screenRemaining(observations, reading.level, reading.plugged, true, stored.sources),
+                screenOffMinutes = Sessions.screenRemaining(observations, reading.level, reading.plugged, false, stored.sources),
                 chargeSpeed = Sessions.averageSpeed(sessions, true),
                 dischargeSpeed = Sessions.averageSpeed(sessions, false),
                 chargeRemaining = Sessions.chargeRemaining(sessions, reading),
                 sourceSpeeds = listOf(1, 2, 4, 8)
                     .mapNotNull { type -> Sessions.averageSpeed(sessions, true, type)?.let { type to it } }
                     .toMap(),
-                observedScreenOn = Sessions.observedScreenMinutes(observations, reading.time, true),
-                observedScreenOff = Sessions.observedScreenMinutes(observations, reading.time, false),
+                observedScreenOn = Sessions.observedScreenMinutes(observations, reading.time, true, stored.sources),
+                observedScreenOff = Sessions.observedScreenMinutes(observations, reading.time, false, stored.sources),
             ),
             observations = observations,
             sessions = sessions,

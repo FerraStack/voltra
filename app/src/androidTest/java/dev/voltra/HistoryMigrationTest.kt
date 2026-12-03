@@ -279,7 +279,7 @@ class HistoryMigrationTest {
         HistoryStore(context, "migration-test.db").use { history ->
             assertEquals(42, history.observations().single().level)
             assertEquals(30, history.retentionDays())
-            assertEquals(6, history.readableDatabase.version)
+            assertEquals(HistoryStore.DB_VERSION, history.readableDatabase.version)
         }
     }
 
@@ -297,7 +297,7 @@ class HistoryMigrationTest {
             assertEquals(2, point.plugType)
             assertNull(point.currentMicroamps)
             assertNull(point.voltageMv)
-            assertEquals(6, history.readableDatabase.version)
+            assertEquals(HistoryStore.DB_VERSION, history.readableDatabase.version)
         }
     }
 
@@ -314,7 +314,7 @@ class HistoryMigrationTest {
             val point = history.observations().single()
             assertEquals(42, point.level)
             assertNull(point.plugType)
-            assertEquals(6, history.readableDatabase.version)
+            assertEquals(HistoryStore.DB_VERSION, history.readableDatabase.version)
         }
     }
 
@@ -329,7 +329,7 @@ class HistoryMigrationTest {
         }
         HistoryStore(context, "migration-test.db").use { history ->
             assertEquals(true, history.observations().single().screenOn)
-            assertEquals(6, history.readableDatabase.version)
+            assertEquals(HistoryStore.DB_VERSION, history.readableDatabase.version)
         }
     }
 
@@ -347,7 +347,7 @@ class HistoryMigrationTest {
             assertEquals(42, point.level)
             assertEquals(1_200_000, point.counter)
             assertNull(point.screenOn)
-            assertEquals(6, history.readableDatabase.version)
+            assertEquals(HistoryStore.DB_VERSION, history.readableDatabase.version)
         }
     }
 }

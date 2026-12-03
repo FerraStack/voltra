@@ -72,6 +72,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.voltra.CsvExport
+import dev.voltra.HistoryBackup
+import dev.voltra.LocalCreateDocument
+import dev.voltra.LocalOpenDocument
 import dev.voltra.R
 import dev.voltra.ui.screens.HealthScreen
 import dev.voltra.ui.screens.HistoryScreen
@@ -92,6 +95,34 @@ private val NavItems = listOf(
     NavItemSpec(NavDestination.HEALTH, R.string.nav_health, R.string.header_health, Icons.Rounded.Favorite),
     NavItemSpec(NavDestination.SETTINGS, R.string.nav_settings, R.string.header_settings, Icons.Rounded.Settings),
 )
+
+/** The bottom navigation of the phone layout. Shared with the tests that render the app's own chrome. */
+@Composable
+internal fun VoltraNavigationBar(selected: NavDestination, onSelect: (NavDestination) -> Unit) {
+    NavigationBar(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        windowInsets = WindowInsets.safeDrawing.only(
+            WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
+        ),
+    ) {
+        NavItems.forEach { item ->
+            NavigationBarItem(
+                selected = selected == item.destination,
+                onClick = { onSelect(item.destination) },
+                icon = { Icon(item.icon, contentDescription = null) },
+                label = { Text(stringResource(item.labelRes)) },
+                colors = NavigationBarItemDefaults.colors(
+                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                ),
+            )
+        }
+    }
+}
 
 @Composable
 fun VoltraApp(
@@ -124,8 +155,20 @@ fun VoltraApp(
     val lowAlertPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         viewModel.onLowAlertPermissionResult(granted)
     }
-    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+    val exportLauncher = rememberLauncherForActivityResult(LocalCreateDocument("text/csv")) { uri ->
         if (uri != null) viewModel.exportCsv(uri)
+    }
+
+    val backupExportLauncher = rememberLauncherForActivityResult(
+        LocalCreateDocument("application/octet-stream"),
+    ) { uri ->
+        if (uri != null) viewModel.exportBackup(uri)
+    }
+    val sessionsExportLauncher = rememberLauncherForActivityResult(LocalCreateDocument("text/csv")) { uri ->
+        if (uri != null) viewModel.exportSessionsCsv(uri)
+    }
+    val importLauncher = rememberLauncherForActivityResult(LocalOpenDocument()) { uri ->
+        if (uri != null) viewModel.onImportFilePicked(uri)
     }
 
     LaunchedEffect(viewModel) {
@@ -160,6 +203,24 @@ fun VoltraApp(
             viewModel.notifyEmptyExport()
         } else {
             exportLauncher.launch(CsvExport.fileName(current.reading.time))
+        }
+    }
+
+    fun triggerBackupExport() {
+        val current = state.snapshot
+        if (current == null || current.observations.isEmpty()) {
+            viewModel.notifyEmptyExport()
+        } else {
+            backupExportLauncher.launch(HistoryBackup.fileName(current.reading.time))
+        }
+    }
+
+    fun triggerSessionsExport() {
+        val current = state.snapshot
+        if (current == null || current.sessions.isEmpty()) {
+            viewModel.notifyEmptyExport()
+        } else {
+            sessionsExportLauncher.launch(CsvExport.sessionsFileName(current.reading.time))
         }
     }
 
@@ -207,6 +268,14 @@ fun VoltraApp(
                     Text(stringResource(R.string.action_cancel))
                 }
             },
+        )
+    }
+
+    state.importPreview?.let { preview ->
+        ImportDialogs(
+            preview = preview,
+            onDismissImport = viewModel::dismissImport,
+            onConfirm = viewModel::confirmImport,
         )
     }
 
@@ -380,6 +449,10 @@ fun VoltraApp(
                             onSelectTemperatureUnit = viewModel::setTemperatureUnit,
                             onSelectRetention = viewModel::requestRetentionChange,
                             onExportCsv = ::triggerCsvExport,
+                            onExportBackup = ::triggerBackupExport,
+                            onExportSessionsCsv = ::triggerSessionsExport,
+                            onImportBackup = { importLauncher.launch(arrayOf("*/*")) },
+                            onCancelImportRead = viewModel::cancelImportRead,
                             onRequestClearHistory = viewModel::requestClearHistory,
                             scrollState = settingsScroll,
                         )
@@ -436,29 +509,7 @@ fun VoltraApp(
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 contentWindowInsets = WindowInsets.safeDrawing,
                 bottomBar = {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        windowInsets = WindowInsets.safeDrawing.only(
-                            WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
-                        ),
-                    ) {
-                        NavItems.forEach { item ->
-                            NavigationBarItem(
-                                selected = state.selectedTab == item.destination,
-                                onClick = { viewModel.selectTab(item.destination) },
-                                icon = { Icon(item.icon, contentDescription = null) },
-                                label = { Text(stringResource(item.labelRes)) },
-                                colors = NavigationBarItemDefaults.colors(
-                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                ),
-                            )
-                        }
-                    }
+                    VoltraNavigationBar(selected = state.selectedTab, onSelect = viewModel::selectTab)
                 },
             ) { innerPadding ->
                 body(

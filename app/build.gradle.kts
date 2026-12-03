@@ -78,6 +78,16 @@ android {
     }
 }
 
+// Screenshot tests (ImportScreenshotsTest) only render when CI passes -Pvoltra.screenshotDir=<dir>; the frames are
+// written there and uploaded as an artifact. Without it they are skipped, so an ordinary test run writes nothing.
+tasks.withType<Test>().configureEach {
+    val screenshotDir = providers.gradleProperty("voltra.screenshotDir").orNull
+    if (screenshotDir != null) {
+        systemProperty("voltra.screenshotDir", screenshotDir)
+        systemProperty("roborazzi.test.record", "true")
+    }
+}
+
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.core.ktx)
@@ -98,6 +108,11 @@ dependencies {
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.roborazzi.compose)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.ext.junit)

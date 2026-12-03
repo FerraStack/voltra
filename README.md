@@ -48,6 +48,10 @@ Exported files are named `voltra-history-YYYY-MM-DD.csv` with the following colu
 | `current_ua` | Calibrated current in microamperes as stored at measurement time |
 | `voltage_mv` | Battery voltage in millivolts |
 
+## Backup and Import
+
+Settings → History & Data can export a history backup (`voltra-backup-YYYY-MM-DD.voltra`) and import it on another phone, entirely offline through Android's file picker (no storage permission, no network). Import validates the whole file first, shows the date range and counts, and **merges** it into the history on the phone (adds only samples that are not already stored, comparing the complete row, and never deletes anything on the device; on a new phone the history is empty, so you get the backup). Readings of different phones are never joined into one charge or discharge session, even after a history that holds both is exported again. Any failure leaves your existing history untouched. Backups are plain text and not encrypted. The file layout, units, and limits are documented in [docs/BACKUP_FORMAT.md](docs/BACKUP_FORMAT.md). A sessions CSV (`voltra-sessions-YYYY-MM-DD.csv`) is also available for spreadsheets.
+
 ## Build
 
 Requires Android SDK 36.1 and JDK 17+.

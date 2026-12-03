@@ -276,4 +276,41 @@
     <string name="widget_temp_label">Температура %1$s</string>
     <string name="widget_health_label">Здоровье ~%1$d%%</string>
     <string name="widget_preview_detail" formatted="false">Здоровье ~94% · 14:30</string>
+
+    <!-- Backup & import -->
+    <string name="settings_backup_desc">Резервные копии хранятся открытым текстом, без шифрования. Импортируйте копию Voltra, чтобы перенести историю на этот телефон. Voltra работает офлайн: выбирайте место на этом устройстве — приложение облачного хранилища само обработает файл.</string>
+    <string name="action_export_backup">Экспортировать копию</string>
+    <string name="action_import_backup">Импортировать копию</string>
+    <string name="action_export_sessions_csv">Экспортировать сессии CSV</string>
+    <string name="dialog_import_title">Импортировать резервную копию?</string>
+    <string name="dialog_import_range">Измерений: %1$d, с %2$s по %3$s</string>
+    <string name="dialog_import_merge_line">«Объединить» добавит к истории новых измерений: %1$d, ничего не удаляя; уже есть на устройстве: %2$d.</string>
+    <string name="dialog_import_merge_not_kept">«Объединить» не сохранит: %1$d — с датой в будущем, %2$d — старше срока хранения (%3$d дн.), %4$d — сверх лимита размера истории.</string>
+    <string name="dialog_import_legacy">Это обычный CSV с измерениями. Его полноту проверить нельзя, и в нём не указано, с какого телефона каждое измерение, поэтому он считается историей одного телефона.</string>
+    <string name="dialog_import_nothing">Из этого файла нечего добавить: измерения уже есть, с датой в будущем, старше срока хранения или история заполнена.</string>
+    <string name="action_merge">Объединить</string>
+    <string name="dialog_import_merge_range">«Объединить» добавит измерения с %1$s по %2$s; тогда история будет охватывать период с %3$s по %4$s</string>
+    <string name="msg_backup_saved">Резервная копия сохранена</string>
+    <string name="msg_sessions_exported">Сессии сохранены в CSV</string>
+    <string name="msg_import_merged">Добавлено измерений: %1$d; уже были на устройстве: %2$d.</string>
+    <string name="msg_import_pruned">Не сохранено (с датой в будущем, старше срока хранения или сверх лимита): %1$d.</string>
+    <string name="msg_import_changed">История изменилась, пока вы выбирали. Проверьте обновлённую сводку и повторите.</string>
+    <string name="msg_import_failed">Не удалось импортировать. Ваша история не изменена.</string>
+    <string name="msg_import_refused">%1$s История не изменена.</string>
+    <string name="err_import_not_backup">Этот файл не является резервной копией Voltra.</string>
+    <string name="err_import_newer">Копия создана более новой версией Voltra. Обновите Voltra и повторите попытку.</string>
+    <string name="err_import_old">Формат этой копии больше не поддерживается.</string>
+    <string name="err_import_truncated">Копия неполная: файл обрезан.</string>
+    <string name="err_import_corrupt">Копия повреждена и не может быть импортирована.</string>
+    <string name="err_import_row">В копии есть некорректная запись (строка %1$d).</string>
+    <string name="err_import_too_large">Файл слишком велик для резервной копии Voltra.</string>
+    <string name="err_import_empty">В копии нет измерений.</string>
+    <string name="import_reading">Чтение копии…</string>
+    <string name="msg_import_cancelled">Импорт отменён. История не изменена.</string>
+    <string name="err_import_stalled">Файл не отвечает.</string>
+    <string name="err_import_reader_busy">Прежние чтения из этого хранилища всё ещё ждут ответа, поэтому файл не открывался. Выберите файл в другом месте, повторите через минуту или полностью закройте Voltra и откройте снова.</string>
+    <string name="err_import_readers_busy">Несколько хранилищ не отвечают, и прежние чтения из них всё ещё ждут ответа, поэтому файл не открывался. Выбор другого места пока не поможет: повторите через минуту или полностью закройте Voltra и откройте снова.</string>
+    <string name="import_committing">Импорт истории… Подождите: история изменится целиком или не изменится вовсе.</string>
+    <string name="err_import_unreadable">Не удалось прочитать файл.</string>
+
 </resources>
