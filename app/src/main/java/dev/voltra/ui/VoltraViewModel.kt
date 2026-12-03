@@ -4,6 +4,8 @@ import android.app.Application
 import android.app.NotificationManager
 import android.content.Context
 import android.net.Uri
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -506,7 +508,14 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
         importReadJob = viewModelScope.launch {
             try {
                 val contents = ProviderRead.read(
-                    open = { app.contentResolver.openInputStream(uri) },
+                    // A give-up (cancel or timeout) reaches the provider through the signal where it supports it;
+                    // ProviderRead bounds the work of providers that do not.
+                    open = { cancellation ->
+                        val signal = CancellationSignal()
+                        cancellation.onCancel { signal.cancel() }
+                        app.contentResolver.openFileDescriptor(uri, "r", signal)
+                            ?.let { ParcelFileDescriptor.AutoCloseInputStream(it) }
+                    },
                     parse = { stream -> HistoryBackup.readAndClose(stream.bufferedReader()) },
                 )
                 val preview = withContext(Dispatchers.IO) { repository.previewImport(contents) }

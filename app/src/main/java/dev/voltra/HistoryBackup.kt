@@ -65,6 +65,14 @@ data class ImportPreview(
     val existingCount: Int,
     val merge: ImportOutcome,
     val replace: ImportOutcome?,
+    /** Dates of the samples on this device now (what Replace would delete, what Merge adds to); null when empty. */
+    val existingRange: TimeRange? = null,
+    /** Dates of the file's samples that Merge would add (after every limit); null when it adds none. */
+    val mergeKeptRange: TimeRange? = null,
+    /** Dates of the whole history after a Merge. */
+    val mergeResultRange: TimeRange? = null,
+    /** Dates of the file's samples that Replace would keep (the whole history afterwards); null when none. */
+    val replaceKeptRange: TimeRange? = null,
 )
 
 /** The text backup format documented in `docs/BACKUP_FORMAT.md`. */
@@ -175,14 +183,16 @@ object HistoryBackup {
         currentRetentionDays: Int,
         now: Long = System.currentTimeMillis(),
     ): ImportPreview {
-        fun outcome(mode: ImportMode) = ImportPlanner.plan(
+        fun plan(mode: ImportMode) = ImportPlanner.plan(
             incoming = contents.samples,
             existing = existing,
             mode = mode,
             currentRetentionDays = currentRetentionDays,
             backupRetentionDays = contents.retentionDays,
             now = now,
-        ).outcome
+        )
+        val merge = plan(ImportMode.MERGE)
+        val replace = if (contents.retentionDays != null) plan(ImportMode.REPLACE) else null
         return ImportPreview(
             formatVersion = contents.formatVersion,
             sampleCount = contents.samples.size,
@@ -190,8 +200,12 @@ object HistoryBackup {
             lastMs = contents.samples.maxOf { it.time },
             backupRetentionDays = contents.retentionDays,
             existingCount = existing.size,
-            merge = outcome(ImportMode.MERGE),
-            replace = if (contents.retentionDays != null) outcome(ImportMode.REPLACE) else null,
+            merge = merge.outcome,
+            replace = replace?.outcome,
+            existingRange = ImportPlanner.rangeOf(existing),
+            mergeKeptRange = ImportPlanner.rangeOf(merge.keptRows),
+            mergeResultRange = ImportPlanner.rangeOf(merge.samples),
+            replaceKeptRange = replace?.let { ImportPlanner.rangeOf(it.keptRows) },
         )
     }
 
@@ -291,9 +305,10 @@ object HistoryBackup {
         if (!given.equals(hex(digest.digest()), ignoreCase = true)) {
             throw BackupException(BackupError.CHECKSUM_MISMATCH, lines.number, "Checksum does not match")
         }
-        // Anything already delivered after a verified trailer is checked, but the reader never waits for the end of the
-        // stream: a provider that keeps the file open after the last byte must not hold the import hostage.
-        while (lines.ready()) {
+        // Read to the real end of the stream: whether trailing bytes are refused must not depend on how a provider
+        // chunks or paces its delivery. (Only blank lines may follow the trailer.) A provider that never ends the
+        // stream does not complete here; the caller's deadline ([ProviderRead]) then refuses the file as stalled.
+        while (true) {
             val extra = lines.next() ?: break
             if (extra.isNotBlank()) throw BackupException(BackupError.TRAILING_DATA, lines.number, "Data after trailer")
         }
@@ -405,9 +420,6 @@ object HistoryBackup {
         /** Whether the line most recently returned ended with a line feed (false for a final unterminated line). */
         var terminated = true
             private set
-
-        /** True when more characters can be read without waiting. */
-        fun ready(): Boolean = reader.ready()
 
         fun next(): String? {
             val text = StringBuilder()

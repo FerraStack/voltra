@@ -460,6 +460,85 @@ class HistoryBackupTest {
         assertNull(legacy.replace)
     }
 
+    @Test
+    fun previewListsTheKeptDateRangesOfEachModeNotOnlyTheFilesRange() {
+        val now = base + 3_600_000L
+        val existing = listOf(samples[1], sample(-20), sample(-30))
+        val preview = HistoryBackup.preview(contents(), existing, currentRetentionDays = 30, now = now)
+        assertEquals(TimeRange(base - 30 * 60_000L, base + 5 * 60_000L), preview.existingRange)
+        // Merge adds the two rows that are not already stored; afterwards the history covers old and new rows.
+        assertEquals(TimeRange(base, base + 10 * 60_000L), preview.mergeKeptRange)
+        assertEquals(TimeRange(base - 30 * 60_000L, base + 10 * 60_000L), preview.mergeResultRange)
+        assertEquals(TimeRange(base, base + 10 * 60_000L), preview.replaceKeptRange)
+        // A legacy CSV cannot replace, so it has no Replace range.
+        val legacy = HistoryBackup.preview(contents().copy(formatVersion = 0, retentionDays = null), existing, 30, now)
+        assertNull(legacy.replaceKeptRange)
+        assertEquals(TimeRange(base, base + 10 * 60_000L), legacy.mergeKeptRange)
+    }
+
+    @Test
+    fun theKeptRangeLeavesOutRowsTheLimitsDrop() {
+        val now = base + 3_600_000L
+        val old = sample(-100 * 24 * 60)
+        val rows = listOf(old, sample(0), sample(1_000_000)) // oldest is outside 30 days, newest is in the future
+        val preview = HistoryBackup.preview(contents(rows, retention = 30), emptyList(), 30, now)
+        assertEquals(old.time, preview.firstMs)
+        assertEquals(rows.last().time, preview.lastMs)
+        assertEquals(TimeRange(base, base), preview.mergeKeptRange)
+        assertEquals(TimeRange(base, base), preview.replaceKeptRange)
+        assertNull(preview.existingRange)
+    }
+
+    // --- the end of the file is judged by the bytes, not by when a provider delivers them ----------------------
+
+    /** Delivers [text] in pieces of at most [chunk] chars and never reports itself ready, like a provider that pauses. */
+    private class PacedReader(private val text: String, private val chunk: Int) : Reader() {
+        private var position = 0
+
+        override fun read(buffer: CharArray, offset: Int, length: Int): Int {
+            if (position >= text.length) return -1
+            val count = minOf(length, chunk, text.length - position)
+            text.toCharArray(buffer, offset, position, position + count)
+            position += count
+            return count
+        }
+
+        override fun ready(): Boolean = false
+
+        override fun close() {}
+    }
+
+    @Test
+    fun dataAfterTheTrailerIsRefusedWhateverThePacingOfTheDelivery() {
+        val withExtra = encode() + "1700000000000,80,true,false,,,,,,\n"
+        for (chunk in listOf(1, 2, 7, 64, withExtra.length)) {
+            val e = try {
+                HistoryBackup.read(PacedReader(withExtra, chunk))
+                fail("chunk=$chunk: trailing data was accepted")
+                throw AssertionError()
+            } catch (e: BackupException) {
+                e
+            }
+            assertEquals("chunk=$chunk", BackupError.TRAILING_DATA, e.error)
+        }
+    }
+
+    @Test
+    fun theSameValidBytesReadTheSameInEveryChunking() {
+        val text = encode() + "\r\n\n"
+        for (chunk in listOf(1, 3, 50, text.length)) {
+            assertEquals("chunk=$chunk", samples, HistoryBackup.read(PacedReader(text, chunk)).samples)
+        }
+    }
+
+    @Test
+    fun aStreamThatEndsRightAfterTheTrailerWithoutANewlineIsStillAValidBackup() {
+        val text = encode().trimEnd('\n')
+        for (chunk in listOf(1, 64, text.length)) {
+            assertEquals("chunk=$chunk", samples, HistoryBackup.read(PacedReader(text, chunk)).samples)
+        }
+    }
+
     // --- writer/reader contract ------------------------------------------------------------------------------
 
     @Test

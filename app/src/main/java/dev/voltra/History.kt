@@ -2,6 +2,7 @@ package dev.voltra
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import kotlin.math.abs
@@ -207,7 +208,7 @@ object Sessions {
 class HistoryStore(
     context: Context,
     name: String = DEFAULT_DB_NAME,
-) : SQLiteOpenHelper(context.applicationContext, name, null, SCHEMA_VERSION) {
+) : SQLiteOpenHelper(context.applicationContext, name, null, DB_VERSION) {
 
     init {
         setWriteAheadLoggingEnabled(true)
@@ -248,7 +249,8 @@ class HistoryStore(
                 "screen_on INTEGER, " +
                 "plug_type INTEGER, " +
                 "current_ua INTEGER, " +
-                "voltage_mv INTEGER)",
+                "voltage_mv INTEGER, " +
+                "imported INTEGER NOT NULL DEFAULT 0)",
         )
         db.execSQL("CREATE INDEX samples_time ON samples(time)")
         db.execSQL("CREATE TABLE history_settings (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
@@ -272,6 +274,9 @@ class HistoryStore(
             }
             if (oldVersion < 6) {
                 db.execSQL("CREATE TABLE history_settings (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
+            }
+            if (oldVersion < 7) {
+                db.execSQL("ALTER TABLE samples ADD COLUMN imported INTEGER NOT NULL DEFAULT 0")
             }
         }
     }
@@ -332,6 +337,7 @@ class HistoryStore(
     fun record(r: Reading) {
         if (r.level !in 0..100) return
         val db = writableDatabase
+        onRecordAttempt?.invoke()
         db.beginTransaction()
         try {
             val latest = db.rawQuery(
@@ -392,9 +398,16 @@ class HistoryStore(
                 if (!suspiciousForwardJump) {
                     db.delete("samples", "time < ?", arrayOf((r.time - retentionDays(db) * DAY_MS).toString()))
                 }
-                db.execSQL(
-                    "DELETE FROM samples WHERE id <= (SELECT id FROM samples ORDER BY id DESC LIMIT 1 OFFSET $MAX_SAMPLES)",
-                )
+                // Over the cap, rows added by a merge go first (oldest first), then the oldest rows by insertion order.
+                // Nothing the device recorded itself is evicted while an imported row can be evicted instead, so a merge
+                // can never push a stored row out earlier than it would have gone without the merge.
+                val excess = DatabaseUtils.queryNumEntries(db, "samples") - MAX_SAMPLES
+                if (excess > 0) {
+                    db.execSQL(
+                        "DELETE FROM samples WHERE id IN " +
+                            "(SELECT id FROM samples ORDER BY imported DESC, id ASC LIMIT $excess)",
+                    )
+                }
             }
             db.setTransactionSuccessful()
         } finally {
@@ -404,14 +417,19 @@ class HistoryStore(
 
     fun observations(): List<Observation> = readObservations(readableDatabase)
 
-    private fun readObservations(db: SQLiteDatabase): List<Observation> {
+    private fun readObservations(db: SQLiteDatabase): List<Observation> = readRows(db).first
+
+    /** The stored rows in insertion order, and for each whether a merge added it (see [record]'s cap eviction). */
+    private fun readRows(db: SQLiteDatabase): Pair<List<Observation>, List<Boolean>> {
         val result = mutableListOf<Observation>()
+        val imported = mutableListOf<Boolean>()
         db.rawQuery(
-            "SELECT time,level,plugged,charging,counter,temperature,screen_on,plug_type,current_ua,voltage_mv " +
+            "SELECT time,level,plugged,charging,counter,temperature,screen_on,plug_type,current_ua,voltage_mv,imported " +
                 "FROM (SELECT * FROM samples ORDER BY id DESC LIMIT $MAX_SAMPLES) ORDER BY id",
             null,
         ).use { c ->
             while (c.moveToNext()) {
+                imported.add(c.getInt(10) != 0)
                 result.add(
                     Observation(
                         time = c.getLong(0),
@@ -428,7 +446,7 @@ class HistoryStore(
                 )
             }
         }
-        return result
+        return result to imported
     }
 
     /**
@@ -458,10 +476,9 @@ class HistoryStore(
         db.beginTransaction()
         try {
             val currentRetention = retentionDays(db)
-            val existing = readObservations(db)
+            val (existing, existingImported) = readRows(db)
             val plan = ImportPlanner.plan(samples, existing, mode, currentRetention, backupRetentionDays, now)
             val outcome = plan.outcome
-            afterPlanInTransaction?.invoke()
             if (expected != null && !outcome.agreesWith(expected)) throw ImportException(ImportRefusal.PLAN_CHANGED)
             if (outcome.stored == 0) {
                 if (mode == ImportMode.REPLACE) throw ImportException(ImportRefusal.NOTHING_TO_RESTORE)
@@ -483,8 +500,15 @@ class HistoryStore(
                 // become the recorder's reference.
                 setLastRecordedMs(db, existing.last().time)
             }
+            // A merge marks the rows it adds, and keeps the mark on rows an earlier merge added: the recorder evicts
+            // those first when the cap is reached. A replace stores the backup as the device's own history.
+            var nextExisting = 0
+            val imported = plan.added.map { added ->
+                if (mode == ImportMode.MERGE) added || existingImported[nextExisting++] else false
+            }
             db.delete("samples", null, null)
-            insertSamples(db, plan.samples)
+            insertSamples(db, plan.samples, imported)
+            afterWritesInTransaction?.invoke()
             db.setTransactionSuccessful()
             return outcome
         } finally {
@@ -492,13 +516,15 @@ class HistoryStore(
         }
     }
 
-    private fun insertSamples(db: SQLiteDatabase, samples: List<Observation>) {
+    private fun insertSamples(db: SQLiteDatabase, samples: List<Observation>, imported: List<Boolean>) {
+        require(samples.size == imported.size)
         db.compileStatement(
-            "INSERT INTO samples(time,level,plugged,charging,counter,temperature,screen_on,plug_type,current_ua,voltage_mv) " +
-                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO samples(time,level,plugged,charging,counter,temperature,screen_on,plug_type,current_ua,voltage_mv,imported) " +
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         ).use { statement ->
-            for (s in samples) {
+            for ((index, s) in samples.withIndex()) {
                 statement.clearBindings()
+                statement.bindLong(11, if (imported[index]) 1L else 0L)
                 statement.bindLong(1, s.time)
                 statement.bindLong(2, s.level.toLong())
                 statement.bindLong(3, if (s.plugged) 1L else 0L)
@@ -527,15 +553,25 @@ class HistoryStore(
     }
 
     /**
-     * Test seam: runs inside [importSamples]' transaction, after the plan is computed and before anything is written,
-     * so a test can hold the write lock open while a collector write queues behind it. Always null in the app.
+     * Test seam: runs inside [importSamples]' transaction, after the rows were deleted and written and before the
+     * commit, so a test can hold the write lock open (or fail the import after its writes) while a collector write
+     * queues behind it. Always null in the app.
      */
     @Volatile
-    internal var afterPlanInTransaction: (() -> Unit)? = null
+    internal var afterWritesInTransaction: (() -> Unit)? = null
+
+    /** Test seam: runs when [record] is about to ask for the write lock, so a test knows a writer is contending. */
+    @Volatile
+    internal var onRecordAttempt: (() -> Unit)? = null
 
     companion object {
         const val DEFAULT_DB_NAME = "history.db"
+
+        /** Version of the sample columns a backup carries (see `docs/BACKUP_FORMAT.md`); it does not change with [DB_VERSION]. */
         const val SCHEMA_VERSION = 6
+
+        /** Version of the database file: 7 added the `imported` mark that tells the recorder which rows to evict first. */
+        const val DB_VERSION = 7
         const val DEFAULT_RETENTION_DAYS = 30
         const val MAX_SAMPLES = 20_000
         const val BUSY_TIMEOUT_MS = 5000

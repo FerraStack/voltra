@@ -921,7 +921,7 @@ class HistoryImportTest {
 
     @Test
     fun consentIsRefusedWhenTheKeptAndSkippedRowsSwapWhileTheCountsStayTheSame() {
-        val a = obs(now - 7 * day + 60_000L, 41)
+        val a = obs(now - 7 * day + 5 * 60_000L, 41)
         val b = obs(now - 60_000L, 42)
         val contents = BackupContents(1, HistoryStore.SCHEMA_VERSION, null, now, 7, listOf(a, b))
         for (mode in ImportMode.values()) {
@@ -943,73 +943,6 @@ class HistoryImportTest {
         }
     }
 
-    // --- a collector queued behind an open import transaction ---------------------------------------------------------
-
-    /**
-     * Parks an import inside its write transaction (after planning, before writing), starts a collector write from
-     * another thread, then lets the import finish ([fail] makes it throw instead). Every wait is bounded.
-     */
-    private fun importWithCollectorWaiting(store: HistoryStore, fail: Boolean, runImport: () -> Unit) {
-        val parked = java.util.concurrent.CountDownLatch(1)
-        val release = java.util.concurrent.CountDownLatch(1)
-        store.afterPlanInTransaction = {
-            parked.countDown()
-            check(release.await(20, java.util.concurrent.TimeUnit.SECONDS)) { "test barrier was never released" }
-            if (fail) throw IllegalStateException("injected failure")
-        }
-        val importer = Thread {
-            try {
-                runImport()
-            } catch (_: Exception) {
-            }
-        }.apply { isDaemon = true }
-        val collector = Thread { store.record(reading(now, 58)) }.apply { isDaemon = true }
-        try {
-            importer.start()
-            assertTrue("importer never reached the barrier", parked.await(20, java.util.concurrent.TimeUnit.SECONDS))
-            collector.start() // queues behind the import's write transaction
-            Thread.sleep(200)
-        } finally {
-            release.countDown()
-            importer.join(20_000)
-            collector.join(20_000)
-            store.afterPlanInTransaction = null
-        }
-        assertTrue(!importer.isAlive && !collector.isAlive)
-    }
-
-    @Test
-    fun aCollectorQueuedBehindACommittingMergeWritesExactlyOnceAndNoLocalRowIsLost() {
-        HistoryStore(context, dbName).use { store ->
-            store.seed(now - 3 * day to 50, now - 2 * day to 60)
-            val local = store.observations()
-            val incoming = listOf(obs(now - 2 * day - 1_000L, 55), obs(now - day, 65))
-            importWithCollectorWaiting(store, fail = false) {
-                store.importSamples(incoming, ImportMode.MERGE, 30, now)
-            }
-            val after = store.observations()
-            assertEquals(local, after.filter { it in local })
-            assertEquals(1, after.count { it.time == now })
-            assertEquals(local.size + incoming.size + 1, after.size)
-        }
-    }
-
-    @Test
-    fun aCollectorQueuedBehindARolledBackImportStillWritesExactlyOnce() {
-        for (mode in ImportMode.values()) {
-            context.deleteDatabase(dbName)
-            HistoryStore(context, dbName).use { store ->
-                store.seed(now - 3 * day to 50, now - 2 * day to 60)
-                val local = store.observations()
-                importWithCollectorWaiting(store, fail = true) {
-                    store.importSamples(listOf(obs(now - day, 65)), mode, 30, now)
-                }
-                val after = store.observations()
-                assertEquals(mode.name, local, after.take(local.size))
-                assertEquals(mode.name, 1, after.count { it.time == now })
-                assertEquals(mode.name, local.size + 1, after.size)
-                assertEquals(30, store.retentionDays())
-            }
-        }
-    }
+    // The collector-queued-behind-an-import cases (committed and rolled back after the writes) live in
+    // HistoryEvictionTest, which reports when the collector is really contending for the lock.
 }

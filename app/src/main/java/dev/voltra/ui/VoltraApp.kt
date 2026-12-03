@@ -27,8 +27,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
@@ -66,7 +64,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.voltra.CsvExport
 import dev.voltra.HistoryBackup
-import dev.voltra.ImportMode
 import dev.voltra.LocalCreateDocument
 import dev.voltra.LocalOpenDocument
 import dev.voltra.R
@@ -228,121 +225,14 @@ fun VoltraApp(
     }
 
     state.importPreview?.let { preview ->
-        val replace = preview.replace
-        if (state.confirmReplaceDialog && replace != null) {
-            AlertDialog(
-                onDismissRequest = viewModel::dismissReplaceConfirmation,
-                title = { Text(stringResource(R.string.dialog_replace_title)) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            stringResource(
-                                R.string.dialog_replace_body,
-                                preview.existingCount,
-                                replace.stored,
-                                replace.retentionDays,
-                            ),
-                        )
-                        if (replace.notKept > 0) {
-                            Text(stringResource(R.string.dialog_replace_not_kept, replace.notKept))
-                        }
-                    }
-                },
-                confirmButton = {
-                    TextButton(
-                        enabled = replace.stored > 0,
-                        onClick = { viewModel.confirmImport(ImportMode.REPLACE) },
-                    ) {
-                        Text(stringResource(R.string.action_replace), color = MaterialTheme.colorScheme.error)
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = viewModel::dismissReplaceConfirmation) {
-                        Text(stringResource(R.string.action_cancel))
-                    }
-                },
-            )
-        } else {
-            val merge = preview.merge
-            AlertDialog(
-                onDismissRequest = viewModel::dismissImport,
-                title = { Text(stringResource(R.string.dialog_import_title)) },
-                text = {
-                    Column(
-                        modifier = Modifier.verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            stringResource(
-                                R.string.dialog_import_range,
-                                preview.sampleCount,
-                                Formatters.date(preview.firstMs),
-                                Formatters.date(preview.lastMs),
-                            ),
-                        )
-                        if (merge.stored > 0) {
-                            Text(stringResource(R.string.dialog_import_merge_line, merge.stored, merge.duplicates))
-                        } else {
-                            Text(stringResource(R.string.dialog_import_nothing))
-                        }
-                        // Each choice lists what it would not keep, with its own retention window.
-                        if (merge.notKept > 0) {
-                            Text(
-                                stringResource(
-                                    R.string.dialog_import_merge_not_kept,
-                                    merge.tooRecent,
-                                    merge.outsideRetention,
-                                    merge.retentionDays,
-                                    merge.overCap,
-                                ),
-                            )
-                        }
-                        if (replace != null) {
-                            Text(
-                                stringResource(
-                                    R.string.dialog_import_replace_line,
-                                    preview.existingCount,
-                                    replace.stored,
-                                ),
-                            )
-                            if (replace.notKept > 0) {
-                                Text(
-                                    stringResource(
-                                        R.string.dialog_import_replace_not_kept,
-                                        replace.tooRecent,
-                                        replace.outsideRetention,
-                                        replace.retentionDays,
-                                        replace.overCap,
-                                    ),
-                                )
-                            }
-                        } else {
-                            Text(stringResource(R.string.dialog_import_legacy))
-                        }
-                    }
-                },
-                confirmButton = {
-                    TextButton(
-                        enabled = merge.stored > 0,
-                        onClick = { viewModel.confirmImport(ImportMode.MERGE) },
-                    ) {
-                        Text(stringResource(R.string.action_merge))
-                    }
-                },
-                dismissButton = {
-                    Row {
-                        TextButton(onClick = viewModel::dismissImport) {
-                            Text(stringResource(R.string.action_cancel))
-                        }
-                        if (replace != null && replace.stored > 0) {
-                            TextButton(onClick = viewModel::requestReplaceImport) {
-                                Text(stringResource(R.string.action_replace_ellipsis), color = MaterialTheme.colorScheme.error)
-                            }
-                        }
-                    }
-                },
-            )
-        }
+        ImportDialogs(
+            preview = preview,
+            confirmReplace = state.confirmReplaceDialog,
+            onDismissImport = viewModel::dismissImport,
+            onDismissReplace = viewModel::dismissReplaceConfirmation,
+            onRequestReplace = viewModel::requestReplaceImport,
+            onConfirm = viewModel::confirmImport,
+        )
     }
 
     val currentSnapshot = state.snapshot

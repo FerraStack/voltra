@@ -289,9 +289,10 @@ class ImportPlannerTest {
 
     @Test
     fun consentFailsWhenTheKeptOrSkippedRowsSwapWhileTheCountsStayTheSame() {
-        // 7-day window. Preview: row A (7 days minus a minute old) is kept and row B (one minute old) is too recent.
-        // Four minutes later A has expired and B is eligible: one kept, one skipped in both, yet different rows.
-        val a = obs(now - 7 * day + minute, 1)
+        // 7-day window, judged two minutes past the import (ImportPlanner.SURVIVAL_MARGIN_MS). Preview: row A (7 days
+        // minus five minutes old) is kept and row B (one minute old) is too recent. Four minutes later A has expired and
+        // B is eligible: one kept, one skipped in both, yet different rows.
+        val a = obs(now - 7 * day + 5 * minute, 1)
         val b = obs(now - minute, 2)
         for (mode in ImportMode.values()) {
             val shown = plan(listOf(a, b), mode = mode, current = 7, backup = 7).outcome

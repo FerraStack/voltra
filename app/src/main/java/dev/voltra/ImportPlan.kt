@@ -76,8 +76,21 @@ data class ImportOutcome(
     val notKept: Int get() = tooRecent + outsideRetention + overCap
 }
 
-/** The planned result: [samples] is exactly what the table holds afterwards, in storage (acquisition) order. */
-class ImportPlan(val outcome: ImportOutcome, val samples: List<Observation>)
+/** First and last time of a set of samples. */
+data class TimeRange(val fromMs: Long, val toMs: Long)
+
+/**
+ * The planned result: [samples] is exactly what the table holds afterwards, in storage (acquisition) order. [added]
+ * says, position by position, which of them come from the file (the rest are rows already stored, untouched).
+ */
+class ImportPlan(val outcome: ImportOutcome, val samples: List<Observation>, val added: List<Boolean>) {
+    init {
+        require(samples.size == added.size)
+    }
+
+    /** The rows from the file this plan stores, in storage order. */
+    val keptRows: List<Observation> get() = samples.filterIndexed { index, _ -> added[index] }
+}
 
 /**
  * Pure planning of an import: no database access, no clock reads. Rules, in order:
@@ -89,7 +102,10 @@ class ImportPlan(val outcome: ImportOutcome, val samples: List<Observation>)
  *     clock rollback that already splits two sessions stays split. Replace stores the file's rows as written and is the
  *     only mode that deletes stored rows.
  *  3. Rows from the file older than the retention window are dropped. There is no exemption for old archives: a row
- *     the collector would prune on its next saves is not "restored".
+ *     the collector would prune on its next saves is not "restored". The window is measured from [SURVIVAL_MARGIN_MS]
+ *     after the import, because the app saves a reading right after every import (and that save prunes by its own
+ *     time): a row that would be pruned by it is outside the window now, so a Replace can never report success and
+ *     then lose every row it restored.
  *  4. If the history would exceed the sample cap, the oldest rows *of the file* (by time, earlier position first on a
  *     tie) are dropped. A merge never evicts a stored row, so no input order can push out newer local history.
  *     The cap is [CAPACITY], one below the table's size limit: the recorder evicts the first row by insertion order
@@ -99,6 +115,13 @@ class ImportPlan(val outcome: ImportOutcome, val samples: List<Observation>)
 object ImportPlanner {
     /** Same size as the recorder's late-reader window in [HistoryStore.record]. */
     const val RECENT_MARGIN_MS = 120_000L
+
+    /**
+     * How far past the import the retention window is judged. The follow-up save runs within milliseconds, but the
+     * time of the reading it stores is not under the import's control, so this is the same two-minute allowance as
+     * [RECENT_MARGIN_MS].
+     */
+    const val SURVIVAL_MARGIN_MS = RECENT_MARGIN_MS
 
     /** Rows an import may leave in the table: room is kept for the recorder's very next save. */
     const val CAPACITY = HistoryStore.MAX_SAMPLES - 1
@@ -130,7 +153,7 @@ object ImportPlanner {
         val fresh = if (mode == ImportMode.MERGE) HistoryBackup.newSamples(eligible, existing) else eligible
         val duplicates = if (mode == ImportMode.MERGE) eligible.size - fresh.size else 0
 
-        val oldest = now - retention * HistoryStore.DAY_MS
+        val oldest = now + SURVIVAL_MARGIN_MS - retention * HistoryStore.DAY_MS
         val durable = fresh.filter { it.time >= oldest }
         val outsideRetention = fresh.size - durable.size
 
@@ -138,7 +161,8 @@ object ImportPlanner {
         val kept = newestOf(durable, room)
         val overCap = durable.size - kept.size
 
-        val samples = weave(base, kept).map { it.first }
+        val woven = weave(base, kept)
+        val samples = woven.map { it.first }
         return ImportPlan(
             outcome = ImportOutcome(
                 mode = mode,
@@ -155,8 +179,13 @@ object ImportPlanner {
                 keptFingerprint = fingerprint(kept),
             ),
             samples = samples,
+            added = woven.map { it.second },
         )
     }
+
+    /** The first and last time among [rows], or null when there are none. */
+    fun rangeOf(rows: List<Observation>): TimeRange? =
+        if (rows.isEmpty()) null else TimeRange(rows.minOf { it.time }, rows.maxOf { it.time })
 
     /** SHA-256 over every column of every row, in order, so two different row lists never share a fingerprint. */
     internal fun fingerprint(rows: List<Observation>): String {

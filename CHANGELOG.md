@@ -16,6 +16,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Backup and import pickers ask the system for on-device locations only (`EXTRA_LOCAL_ONLY`).
 - Backups the app itself writes always read back: the reader accepts every value the recorder can persist (any positive voltage, any reported temperature, any plug type), and the writer refuses to export a sample the reader could not restore.
 
+- Merge marks the rows it adds and the recorder evicts those first when the history is full, so a Merge can no longer make an older local sample disappear earlier than it would have without it. A Replace judges the retention window two minutes past the import and is refused, deleting nothing, when none of the backup's samples would survive the save the app makes right after it. The import preview and the Replace confirmation show the dates each choice keeps and deletes, not only the file's range.
+- Reading a picked backup checks the real end of the file (trailing data is refused regardless of how the provider delivers the bytes), tells the provider when the read is cancelled or times out, and caps the blocked provider reads and closes that repeated cancelling can leave behind.
+
 ### Not included
 - Password-based backup encryption is deferred; backups are plain text.
 

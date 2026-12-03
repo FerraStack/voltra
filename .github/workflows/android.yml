@@ -71,3 +71,48 @@ jobs:
           name: voltra-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 7
+
+  screenshots:
+    name: Render History and import screens
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: >-
+            platform-tools
+            platforms;android-36.1
+            build-tools;36.0.0
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # History & Data (idle and while a file is being read), the import preview (backup and plain CSV) and the
+      # Replace confirmation: English and Russian, light and dark, font scale 1.0 and 1.3, on a 411 x 891 dp phone.
+      - name: Render the screens
+        run: >-
+          ./gradlew
+          :app:testDebugUnitTest
+          --tests 'dev.voltra.ImportScreenshotsTest'
+          -Pvoltra.screenshotDir=build/voltra-screenshots
+          --stacktrace --console=plain
+
+      - name: Check that every frame was written
+        run: |
+          count=$(find app/build/voltra-screenshots -name '*.png' | wc -l)
+          echo "frames: $count"
+          test "$count" -eq 40
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voltra-screenshots
+          path: app/build/voltra-screenshots
+          retention-days: 14
