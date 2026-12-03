@@ -986,6 +986,8 @@ class UiAuditScreenshotTest {
         val target: RectF,
         /** The largest vertical scroll container, or null on a screen that does not scroll. */
         val area: RectF?,
+        /** True when no Text holds the anchor and a content description does: a graphic, not words. */
+        val byDescription: Boolean,
     )
 
     /**
@@ -1011,6 +1013,7 @@ class UiAuditScreenshotTest {
             .maxByOrNull { it.size.height }
         Located(
             target = target,
+            byDescription = node !== byText,
             area = container?.let {
                 val origin = it.positionInRoot
                 RectF(
@@ -1359,7 +1362,7 @@ class UiAuditScreenshotTest {
                 // A graphic that is taller than the scroll area (the gauge on a 360 dp tall landscape window
                 // at 200% font) cannot be whole; it is shown when it covers the whole area, centred, and
                 // that is reported. A Text is never given this: its words must be whole.
-                val tallGraphic = asDescription && area != null && spot.target.height() > area.height()
+                val tallGraphic = spot.byDescription && area != null && spot.target.height() > area.height()
                 val coversArea = tallGraphic && area != null &&
                     spot.target.top <= area.top + 1f && spot.target.bottom >= area.bottom - 1f
                 if (area == null || coversArea || (spot.target.top >= area.top && spot.target.bottom <= area.bottom)) {
