@@ -35,7 +35,8 @@ val VoltraDarkColorScheme = darkColorScheme(
     surfaceContainer = Color(0xFF1B2620),
     surfaceContainerHigh = Color(0xFF233029),
     surfaceContainerHighest = Color(0xFF2C3B33),
-    outline = Color(0xFF495A4F),
+    // 3.6:1 on surfaceContainer; the previous 0xFF495A4F was 2.1:1, too faint for chip and button borders.
+    outline = Color(0xFF6B7F70),
     outlineVariant = Color(0xFF2E3D34),
     error = Color(0xFFFFB4AB),
     onError = Color(0xFF690005),

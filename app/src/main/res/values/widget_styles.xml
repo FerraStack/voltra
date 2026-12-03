@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <style name="Widget.Voltra.BatteryCard" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">match_parent</item>
+        <item name="android:background">@drawable/widget_background</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:paddingStart">12dp</item>
+        <item name="android:paddingEnd">12dp</item>
+        <item name="android:paddingTop">3dp</item>
+        <item name="android:paddingBottom">3dp</item>
+    </style>
+
+    <!-- A launcher can impose a fixed 110 by 72 dp cell. Keep the essential text readable even
+         without native TextView autosizing (API 24–25). The app itself follows font scale. -->
+    <style name="Widget.Voltra.Text" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:includeFontPadding">false</item>
+        <item name="android:maxLines">1</item>
+    </style>
+
+    <style name="Widget.Voltra.Wordmark" parent="Widget.Voltra.Text">
+        <item name="android:letterSpacing">0.22</item>
+        <item name="android:textColor">@color/widget_brand</item>
+        <item name="android:textSize" tools:ignore="SpUsage">11dp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <style name="Widget.Voltra.Level" parent="Widget.Voltra.Text">
+        <item name="android:textColor">@color/widget_level_text</item>
+        <item name="android:textSize" tools:ignore="SpUsage">32dp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <style name="Widget.Voltra.Detail" parent="Widget.Voltra.Text">
+        <item name="android:ellipsize">end</item>
+        <item name="android:textColor">@color/widget_detail_text</item>
+        <item name="android:textSize" tools:ignore="SpUsage">12dp</item>
+    </style>
+</resources>

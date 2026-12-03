@@ -40,6 +40,8 @@ enum class NavDestination {
 
 data class VoltraUiState(
     val snapshot: BatterySnapshot? = null,
+    /** True when the first snapshot could not be read, so the app can offer a retry instead of spinning forever. */
+    val loadFailed: Boolean = false,
     val selectedTab: NavDestination = NavDestination.OVERVIEW,
     val isRefreshing: Boolean = false,
     val retentionBusy: Boolean = false,
@@ -73,6 +75,13 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
     private val repository: BatteryRepository = BatteryRepository.getInstance(app)
     private val snapshotRevision = AtomicInteger(0)
 
+    /**
+     * Where [refresh] reads a snapshot from. Instrumentation replaces it to drive a failing, delayed
+     * or stale read deterministically; each refresh captures the value current when it starts.
+     */
+    @Volatile
+    internal var snapshotSource: () -> BatterySnapshot = laterSource ?: { repository.snapshot() }
+
     private val _uiState = MutableStateFlow(loadInitialState())
     val uiState: StateFlow<VoltraUiState> = _uiState.asStateFlow()
 
@@ -90,7 +99,9 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
-        refresh()
+        // The first read has its own source, so a test can fail it without failing the refreshes that
+        // the activity starts on resume.
+        refreshFrom(startupSource ?: snapshotSource, userInitiated = false)
     }
 
     private fun loadInitialState(): VoltraUiState {
@@ -186,14 +197,16 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun refresh(userInitiated: Boolean = false) {
+    fun refresh(userInitiated: Boolean = false) = refreshFrom(snapshotSource, userInitiated)
+
+    private fun refreshFrom(read: () -> BatterySnapshot, userInitiated: Boolean) {
         if (_uiState.value.retentionBusy) return
         val revision = snapshotRevision.get()
         if (userInitiated) {
             _uiState.update { it.copy(isRefreshing = true) }
         }
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { repository.snapshot() } }
+            val result = withContext(Dispatchers.IO) { runCatching { read() } }
             result.onSuccess { snapshot ->
                 if (revision == snapshotRevision.get() && !_uiState.value.retentionBusy) {
                     _uiState.update { state ->
@@ -204,6 +217,7 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
                         }
                         state.copy(
                             snapshot = snapshot,
+                            loadFailed = false,
                             chartDays = adjustedDays,
                             isRefreshing = false,
                         )
@@ -212,8 +226,11 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update { it.copy(isRefreshing = false) }
                 }
             }.onFailure {
-                if (userInitiated) {
-                    _uiState.update { it.copy(isRefreshing = false) }
+                _uiState.update {
+                    it.copy(
+                        isRefreshing = if (userInitiated) false else it.isRefreshing,
+                        loadFailed = it.snapshot == null,
+                    )
                 }
             }
             syncSystemStatus()
@@ -430,5 +447,22 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
                 app.getString(if (succeeded) R.string.msg_export_success else R.string.msg_export_failed),
             )
         }
+    }
+
+    internal companion object {
+        /**
+         * Instrumentation sets this before the activity creates its view model, so that the one read
+         * the constructor starts uses it (for example a read that fails) instead of the repository.
+         * Null in production.
+         */
+        @Volatile
+        var startupSource: (() -> BatterySnapshot)? = null
+
+        /**
+         * The initial [snapshotSource] of a new view model, used by every refresh after the first one,
+         * such as the activity's own refresh on resume and Retry. Null in production.
+         */
+        @Volatile
+        var laterSource: (() -> BatterySnapshot)? = null
     }
 }

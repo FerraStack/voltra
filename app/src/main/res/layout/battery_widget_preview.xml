@@ -1,35 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:background="@drawable/widget_background"
-    android:gravity="center_vertical"
-    android:orientation="vertical"
-    android:padding="16dp">
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/widget_root"
+    style="@style/Widget.Voltra.BatteryCard">
 
     <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:letterSpacing="0.22"
-        android:text="@string/brand_wordmark"
-        android:textColor="#BCF36B"
-        android:textSize="11sp"
-        android:textStyle="bold" />
+        style="@style/Widget.Voltra.Wordmark"
+        android:text="@string/brand_wordmark" />
 
     <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="@string/widget_preview_level"
-        android:textColor="#EEF4EA"
-        android:textSize="32sp"
-        android:textStyle="bold" />
+        android:id="@+id/widget_level"
+        style="@style/Widget.Voltra.Level"
+        android:text="@string/widget_preview_level" />
 
+    <!-- The picker cannot choose a line count from the widget size, and a taller or shorter card
+         would slice a partly fitting second or third line, so this is one line. The estimate comes
+         first and the text shrinks from 12 dp towards 9 dp until the whole estimate fits, so the
+         narrowest card (110 dp, 86 dp of text in Russian) shows "~94%" whole and only the time after
+         it may end in an ellipsis. Before API 26 there is no autosizing and the line stays at 12 dp. -->
     <TextView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:ellipsize="end"
-        android:maxLines="3"
+        android:id="@+id/widget_detail"
+        style="@style/Widget.Voltra.Detail"
+        android:autoSizeMaxTextSize="12dp"
+        android:autoSizeMinTextSize="9dp"
+        android:autoSizeStepGranularity="0.5dp"
+        android:autoSizeTextType="uniform"
         android:text="@string/widget_preview_detail"
-        android:textColor="#9CAB9F"
-        android:textSize="12sp" />
+        tools:targetApi="26" />
 </LinearLayout>

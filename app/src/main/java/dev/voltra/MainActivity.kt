@@ -1,6 +1,7 @@
 package dev.voltra
 
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -11,9 +12,12 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.voltra.ui.VoltraApp
 import dev.voltra.ui.VoltraViewModel
+import dev.voltra.ui.theme.VoltraDarkColorScheme
+import dev.voltra.ui.theme.VoltraLightColorScheme
 import dev.voltra.ui.theme.VoltraTheme
 import dev.voltra.ui.theme.shouldUseDarkTheme
 
@@ -31,6 +35,10 @@ class MainActivity : ComponentActivity() {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
             val darkTheme = shouldUseDarkTheme(state.themeMode)
             DisposableEffect(darkTheme) {
+                // Match the activity window and system bars to the in-app theme once composed.
+                // Android's starting window is selected before this activity code runs.
+                val scheme = if (darkTheme) VoltraDarkColorScheme else VoltraLightColorScheme
+                window.setBackgroundDrawable(ColorDrawable(scheme.background.toArgb()))
                 enableEdgeToEdge(
                     statusBarStyle = if (darkTheme) {
                         SystemBarStyle.dark(Color.TRANSPARENT)
