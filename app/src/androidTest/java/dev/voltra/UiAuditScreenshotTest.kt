@@ -1282,13 +1282,19 @@ class UiAuditScreenshotTest {
         var reported: String? = null
         for (attempt in 1..2) {
             val target = requireNotNull(seekBar()) { "The SeekBar over '$label' is gone" }
-            assertTrue(
-                "Could not adjust $label using its accessibility action",
-                target.performAction(
-                    AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
-                    Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, progress) },
-                ),
+            // A slider that already shows the new value answers a second action with false (nothing to
+            // change), so the value is read before every action.
+            reported = target.stateDescription?.toString()
+            if (reported == after) return
+            val accepted = target.performAction(
+                AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
+                Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, progress) },
             )
+            if (!accepted) {
+                reported = seekBar()?.stateDescription?.toString()
+                if (reported == after) return
+                error("The slider '$label' refused the set-progress action (reports '$reported', attempt $attempt)")
+            }
             val settled = runCatching {
                 await("", timeoutMs = if (attempt == 1) 2_500L else 5_000L) {
                     reported = seekBar()?.stateDescription?.toString()
