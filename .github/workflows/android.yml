@@ -62,7 +62,9 @@ jobs:
       # gradle/libs.versions.toml.
       - name: Prefetch the Robolectric runtime jars (retried)
         if: steps.robolectric-cache.outputs.cache-hit != 'true'
-        timeout-minutes: 20
+        # Best effort: a file that cannot be fetched in time is downloaded by Robolectric itself, as before.
+        continue-on-error: true
+        timeout-minutes: 10
         run: |
           base=https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented
           for build in 11-robolectric-6757853-i7 14-robolectric-10818077-i7; do
@@ -73,7 +75,7 @@ jobs:
               [ -s "$dir/$name" ] && continue
               if curl --fail --silent --show-error --location \
                 --connect-timeout 30 --speed-limit 51200 --speed-time 30 \
-                --retry 5 --retry-all-errors --retry-delay 15 \
+                --retry 5 --retry-all-errors --retry-delay 15 --retry-max-time 120 \
                 --output "$dir/$name.part" "$base/$build/$name"; then
                 mv "$dir/$name.part" "$dir/$name"
               else
@@ -201,7 +203,9 @@ jobs:
       # gradle/libs.versions.toml.
       - name: Prefetch the Robolectric runtime jars (retried)
         if: steps.robolectric-cache.outputs.cache-hit != 'true'
-        timeout-minutes: 20
+        # Best effort: a file that cannot be fetched in time is downloaded by Robolectric itself, as before.
+        continue-on-error: true
+        timeout-minutes: 10
         run: |
           base=https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented
           for build in 11-robolectric-6757853-i7 14-robolectric-10818077-i7; do
@@ -212,7 +216,7 @@ jobs:
               [ -s "$dir/$name" ] && continue
               if curl --fail --silent --show-error --location \
                 --connect-timeout 30 --speed-limit 51200 --speed-time 30 \
-                --retry 5 --retry-all-errors --retry-delay 15 \
+                --retry 5 --retry-all-errors --retry-delay 15 --retry-max-time 120 \
                 --output "$dir/$name.part" "$base/$build/$name"; then
                 mv "$dir/$name.part" "$dir/$name"
               else
@@ -333,7 +337,9 @@ jobs:
       # gradle/libs.versions.toml.
       - name: Prefetch the Robolectric runtime jars (retried)
         if: steps.robolectric-cache.outputs.cache-hit != 'true'
-        timeout-minutes: 20
+        # Best effort: a file that cannot be fetched in time is downloaded by Robolectric itself, as before.
+        continue-on-error: true
+        timeout-minutes: 10
         run: |
           base=https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented
           for build in 11-robolectric-6757853-i7 14-robolectric-10818077-i7; do
@@ -344,7 +350,7 @@ jobs:
               [ -s "$dir/$name" ] && continue
               if curl --fail --silent --show-error --location \
                 --connect-timeout 30 --speed-limit 51200 --speed-time 30 \
-                --retry 5 --retry-all-errors --retry-delay 15 \
+                --retry 5 --retry-all-errors --retry-delay 15 --retry-max-time 120 \
                 --output "$dir/$name.part" "$base/$build/$name"; then
                 mv "$dir/$name.part" "$dir/$name"
               else
