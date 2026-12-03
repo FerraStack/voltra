@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -127,6 +128,7 @@ class ImportDialogsBehaviourTest {
         val button = composeRule.onNodeWithText(label)
         button.performSemanticsAction(SemanticsActions.RequestFocus)
         composeRule.waitForIdle()
+        button.assertIsFocused()
         button.performKeyInput { pressKey(Key.Enter) }
         composeRule.waitForIdle()
     }

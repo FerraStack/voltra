@@ -156,15 +156,21 @@ class ImportPlannerTest {
 
     @Test
     fun outcomeAgreementIgnoresCollectorWritesButNotAChangedPlan() {
+        val utc = java.util.TimeZone.getTimeZone("UTC")
         val file = listOf(obs(now - 2 * day, 70))
-        val shown = plan(file, listOf(obs(now - 3 * day, 90))).outcome
-        // A collector sample arrived after the dialog was shown: same samples kept, same retention.
-        val later = plan(file, listOf(obs(now - 3 * day, 90), obs(now - 5 * minute, 85))).outcome
-        assertTrue(later.agreesWith(shown))
+        val shown = plan(file, listOf(obs(now - 3 * day, 90), obs(now - 30 * minute, 88))).outcome
+        // A collector sample arrived after the dialog was shown: same samples kept, same retention, and the history
+        // still covers the same days.
+        val later = plan(file, listOf(obs(now - 3 * day, 90), obs(now - 30 * minute, 88), obs(now - 5 * minute, 85))).outcome
+        assertTrue(later.agreesWith(shown, utc))
         // Retention changed meanwhile.
-        assertTrue(!plan(file, current = 90, backup = 30).outcome.agreesWith(shown.copy(retentionDays = 30)))
+        assertTrue(!plan(file, current = 90, backup = 30).outcome.agreesWith(shown.copy(retentionDays = 30), utc))
         // Time moved so the sample is now outside the window.
-        assertTrue(!plan(file, at = now + 40 * day).outcome.agreesWith(shown))
+        assertTrue(!plan(file, at = now + 40 * day).outcome.agreesWith(shown, utc))
+        // Only the promised dates changed: the same rows are kept, but the history now ends on another day.
+        val tomorrow = plan(file, listOf(obs(now - 3 * day, 90), obs(now - 30 * minute, 88), obs(now + day, 85)), at = now + day + minute).outcome
+        assertTrue(tomorrow.copy(resultRange = shown.resultRange).agreesWith(shown, utc))
+        assertTrue(!tomorrow.agreesWith(shown, utc))
     }
 
     private val cap = HistoryStore.MAX_SAMPLES
