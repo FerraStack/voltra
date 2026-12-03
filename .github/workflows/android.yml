@@ -62,6 +62,7 @@ jobs:
       # gradle/libs.versions.toml.
       - name: Prefetch the Robolectric runtime jars (retried)
         if: steps.robolectric-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 20
         run: |
           base=https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented
           for build in 11-robolectric-6757853-i7 14-robolectric-10818077-i7; do
@@ -71,6 +72,7 @@ jobs:
               name="android-all-instrumented-$build.$ext"
               [ -s "$dir/$name" ] && continue
               if curl --fail --silent --show-error --location \
+                --connect-timeout 30 --speed-limit 51200 --speed-time 30 \
                 --retry 5 --retry-all-errors --retry-delay 15 \
                 --output "$dir/$name.part" "$base/$build/$name"; then
                 mv "$dir/$name.part" "$dir/$name"
@@ -176,6 +178,67 @@ jobs:
             build-tools;36.0.0
 
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      # Robolectric downloads its Android runtime jars (APIs 30 and 34) from Maven Central into
+      # ~/.m2 at test time, and Maven Central answers hosted runners with transient errors (429, I/O
+      # errors in `MavenArtifactFetcher`). The jars are kept in one cache whose key is a hash of the files
+      # that name the Robolectric version and the test setup; it is written only by a successful run
+      # that missed the key, so a failed run never stores a partial download and a hit is never rewritten.
+      - name: Restore the Robolectric runtime jars
+        id: robolectric-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts') }}
+
+      # On a cache miss, fetch the two runtime jars the tests ask for (Android 11 and 14 for the API 30
+      # and 34 tests of Robolectric 4.16.1) with curl's own retries, in the layout Robolectric uses, so the
+      # test step does not have to download them. A file is moved into place only when complete. If a file
+      # cannot be fetched (for example after a Robolectric upgrade names other builds), Robolectric
+      # downloads what it needs itself, as before. Keep the names in step with `robolectric` in
+      # gradle/libs.versions.toml.
+      - name: Prefetch the Robolectric runtime jars (retried)
+        if: steps.robolectric-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 20
+        run: |
+          base=https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented
+          for build in 11-robolectric-6757853-i7 14-robolectric-10818077-i7; do
+            dir="$HOME/.m2/repository/org/robolectric/android-all-instrumented/$build"
+            mkdir -p "$dir"
+            for ext in jar jar.sha512 pom pom.sha512; do
+              name="android-all-instrumented-$build.$ext"
+              [ -s "$dir/$name" ] && continue
+              if curl --fail --silent --show-error --location \
+                --connect-timeout 30 --speed-limit 51200 --speed-time 30 \
+                --retry 5 --retry-all-errors --retry-delay 15 \
+                --output "$dir/$name.part" "$base/$build/$name"; then
+                mv "$dir/$name.part" "$dir/$name"
+              else
+                rm -f "$dir/$name.part"
+                echo "::warning::Could not prefetch $name; Robolectric will download it"
+              fi
+            done
+          done
+
+      # The dependencies the render needs are fetched first, with retries, so a Maven Central error does not fail the
+      # run; the render itself runs exactly once.
+      - name: Prefetch Gradle dependencies (retried)
+        run: |
+          for attempt in 1 2 3; do
+            echo "::group::prefetch attempt $attempt"
+            if ./gradlew :app:compileDebugUnitTestKotlin --stacktrace --console=plain; then
+              echo "::endgroup::"
+              exit 0
+            fi
+            echo "::endgroup::"
+            echo "::warning::Dependency prefetch attempt $attempt failed"
+            if [ "$attempt" -lt 3 ]; then
+              sleep 30
+            fi
+          done
+          exit 1
 
       # Appearance, History & Data (idle, while a file is being read and while the import commits), the import preview
       # (backup and plain CSV) and the Replace confirmation, each dialog page by page until its last line has been shown
@@ -247,6 +310,69 @@ jobs:
             build-tools;36.0.0
 
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      # Robolectric downloads its Android runtime jars (APIs 30 and 34) from Maven Central into
+      # ~/.m2 at test time, and Maven Central answers hosted runners with transient errors (429, I/O
+      # errors in `MavenArtifactFetcher`). The jars are kept in one cache whose key is a hash of the files
+      # that name the Robolectric version and the test setup; it is written only by a successful run
+      # that missed the key, so a failed run never stores a partial download and a hit is never rewritten.
+      - name: Restore the Robolectric runtime jars
+        id: robolectric-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('head/gradle/libs.versions.toml', 'head/app/build.gradle.kts') }}
+
+      # On a cache miss, fetch the two runtime jars the tests ask for (Android 11 and 14 for the API 30
+      # and 34 tests of Robolectric 4.16.1) with curl's own retries, in the layout Robolectric uses, so the
+      # test step does not have to download them. A file is moved into place only when complete. If a file
+      # cannot be fetched (for example after a Robolectric upgrade names other builds), Robolectric
+      # downloads what it needs itself, as before. Keep the names in step with `robolectric` in
+      # gradle/libs.versions.toml.
+      - name: Prefetch the Robolectric runtime jars (retried)
+        if: steps.robolectric-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 20
+        run: |
+          base=https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented
+          for build in 11-robolectric-6757853-i7 14-robolectric-10818077-i7; do
+            dir="$HOME/.m2/repository/org/robolectric/android-all-instrumented/$build"
+            mkdir -p "$dir"
+            for ext in jar jar.sha512 pom pom.sha512; do
+              name="android-all-instrumented-$build.$ext"
+              [ -s "$dir/$name" ] && continue
+              if curl --fail --silent --show-error --location \
+                --connect-timeout 30 --speed-limit 51200 --speed-time 30 \
+                --retry 5 --retry-all-errors --retry-delay 15 \
+                --output "$dir/$name.part" "$base/$build/$name"; then
+                mv "$dir/$name.part" "$dir/$name"
+              else
+                rm -f "$dir/$name.part"
+                echo "::warning::Could not prefetch $name; Robolectric will download it"
+              fi
+            done
+          done
+
+      # The dependencies of both revisions are fetched first, with retries, so a Maven Central error does not fail a
+      # timing run; the timed runs themselves run exactly once.
+      - name: Prefetch Gradle dependencies (retried)
+        run: |
+          for arm in head base; do
+            for attempt in 1 2 3; do
+              echo "::group::prefetch $arm attempt $attempt"
+              if (cd "$arm" && ./gradlew :app:compileDebugUnitTestKotlin --stacktrace --console=plain); then
+                echo "::endgroup::"
+                break
+              fi
+              echo "::endgroup::"
+              echo "::warning::Dependency prefetch of $arm, attempt $attempt failed"
+              if [ "$attempt" -eq 3 ]; then
+                exit 1
+              fi
+              sleep 30
+            done
+          done
 
       # The same test file runs on both revisions, on this one runner, alternately (base, head, base, head, ...), so
       # machine noise hits both. Each run times 300 calls of HistoryStore.record on a full 20,000-row history, five
