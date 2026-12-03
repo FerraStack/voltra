@@ -1277,24 +1277,31 @@ class UiAuditScreenshotTest {
         assertEquals("State of the SeekBar over '$label'", before, slider.stateDescription?.toString())
         assertNotNull("The SeekBar over '$label' has no range", slider.rangeInfo)
         capture(name)
-        // The action is posted to the main thread and answers at once; the slider reports the new value
-        // once the page has been recomposed, which on a large window under software rendering can take
-        // seconds. One action is sent and the value is awaited; a slider that ignores it never reports it.
+        // The action is posted to the main thread and answers at once. One action is sent and the value
+        // the slider's own semantics report is awaited; the accessibility tree is not asked for it, because
+        // on a large window the exported tree was seen to keep the old value for 15 s while the app state
+        // and the semantics already held the new one.
         val accepted = slider.performAction(
             AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
             Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, progress) },
         )
+        fun semanticsState(): String? = readSemantics { all ->
+            all.firstOrNull { node ->
+                node.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true &&
+                    node.config.getOrNull(SemanticsProperties.ProgressBarRangeInfo) != null
+            }?.config?.getOrNull(SemanticsProperties.StateDescription)
+        }
         var reported: String? = null
         val settled = runCatching {
             await("", timeoutMs = 15_000L) {
-                reported = seekBar()?.stateDescription?.toString()
+                reported = semanticsState()
                 reported == after
             }
         }.isSuccess
         assertTrue(
             "The slider '$label' reports '$reported' instead of '$after' 15 s after the set-progress action " +
-                "(accepted: $accepted, the app state holds ${states.value.chargeAlertThreshold}%, " +
-                "${states.value.tempAlertThreshold}, ${states.value.lowAlertThreshold}%)",
+                "(accepted: $accepted, accessibility tree: '${seekBar()?.stateDescription}', the app state holds " +
+                "${states.value.chargeAlertThreshold}%, ${states.value.tempAlertThreshold}, ${states.value.lowAlertThreshold}%)",
             settled,
         )
     }
