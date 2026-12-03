@@ -94,6 +94,7 @@ jobs:
             echo "::group::prefetch attempt $attempt"
             if ./gradlew \
               :app:compileDebugUnitTestKotlin \
+              :app:generateDebugUnitTestLintModel \
               :app:assembleDebug \
               :app:assembleDebugAndroidTest \
               :app:assembleRelease \
@@ -226,13 +227,14 @@ jobs:
             done
           done
 
-      # The dependencies the render needs are fetched first, with retries, so a Maven Central error does not fail the
+      # The dependencies the render needs (the unit-test runtime classpath included, which the lint model resolves and
+      # downloads in full) are fetched first, with retries, so a Maven Central error does not fail the
       # run; the render itself runs exactly once.
       - name: Prefetch Gradle dependencies (retried)
         run: |
           for attempt in 1 2 3; do
             echo "::group::prefetch attempt $attempt"
-            if ./gradlew :app:compileDebugUnitTestKotlin --stacktrace --console=plain; then
+            if ./gradlew :app:compileDebugUnitTestKotlin :app:generateDebugUnitTestLintModel --stacktrace --console=plain; then
               echo "::endgroup::"
               exit 0
             fi
@@ -367,7 +369,7 @@ jobs:
           for arm in head base; do
             for attempt in 1 2 3; do
               echo "::group::prefetch $arm attempt $attempt"
-              if (cd "$arm" && ./gradlew :app:compileDebugUnitTestKotlin --stacktrace --console=plain); then
+              if (cd "$arm" && ./gradlew :app:compileDebugUnitTestKotlin :app:generateDebugUnitTestLintModel --stacktrace --console=plain); then
                 echo "::endgroup::"
                 break
               fi
