@@ -279,7 +279,8 @@
     <string name="dialog_import_range">Измерений: %1$d, с %2$s по %3$s.</string>
     <string name="dialog_import_merge_line">«Объединить» добавит к истории новых измерений: %1$d, ничего не удаляя; уже есть на устройстве: %2$d.</string>
     <string name="dialog_import_replace_line">«Заменить» удалит измерения на этом устройстве (%1$d) и сохранит %2$d измерений из копии.</string>
-    <string name="dialog_import_not_kept">Не будет сохранено: %1$d — слишком свежие или с датой в будущем, %2$d — старше срока хранения (%3$d дн.), %4$d — сверх лимита размера истории.</string>
+    <string name="dialog_import_merge_not_kept">«Объединить» не сохранит: %1$d — слишком свежие или с датой в будущем, %2$d — старше срока хранения (%3$d дн.), %4$d — сверх лимита размера истории.</string>
+    <string name="dialog_import_replace_not_kept">«Заменить» не сохранит: %1$d — слишком свежие или с датой в будущем, %2$d — старше срока хранения (%3$d дн.), %4$d — сверх лимита размера истории.</string>
     <string name="dialog_import_legacy">Это обычный CSV с измерениями. Его полноту проверить нельзя, поэтому его можно только объединить с историей.</string>
     <string name="dialog_import_nothing">Из этого файла нечего добавить: измерения уже есть, слишком свежие, старше срока хранения или история заполнена.</string>
     <string name="action_merge">Объединить</string>
@@ -306,6 +307,9 @@
     <string name="err_import_row">В копии есть некорректная запись (строка %1$d).</string>
     <string name="err_import_too_large">Файл слишком велик для резервной копии Voltra.</string>
     <string name="err_import_empty">В копии нет измерений.</string>
+    <string name="import_reading">Чтение копии…</string>
+    <string name="msg_import_cancelled">Импорт отменён. История не изменена.</string>
+    <string name="err_import_stalled">Файл не отвечает.</string>
     <string name="err_import_unreadable">Не удалось прочитать файл.</string>
 
 </resources>

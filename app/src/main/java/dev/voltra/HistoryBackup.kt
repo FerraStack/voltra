@@ -24,6 +24,9 @@ enum class BackupError {
     TOO_LARGE,
     EMPTY,
     UNREADABLE,
+
+    /** The document provider stopped delivering data (see [ProviderRead]). */
+    TIMED_OUT,
 }
 
 class BackupException(
@@ -288,7 +291,9 @@ object HistoryBackup {
         if (!given.equals(hex(digest.digest()), ignoreCase = true)) {
             throw BackupException(BackupError.CHECKSUM_MISMATCH, lines.number, "Checksum does not match")
         }
-        while (true) {
+        // Anything already delivered after a verified trailer is checked, but the reader never waits for the end of the
+        // stream: a provider that keeps the file open after the last byte must not hold the import hostage.
+        while (lines.ready()) {
             val extra = lines.next() ?: break
             if (extra.isNotBlank()) throw BackupException(BackupError.TRAILING_DATA, lines.number, "Data after trailer")
         }
@@ -380,7 +385,7 @@ object HistoryBackup {
 
     private val NEWLINE = byteArrayOf('\n'.code.toByte())
 
-    private fun hex(bytes: ByteArray): String {
+    internal fun hex(bytes: ByteArray): String {
         val out = StringBuilder(bytes.size * 2)
         for (b in bytes) {
             out.append(HEX[(b.toInt() shr 4) and 0xF]).append(HEX[b.toInt() and 0xF])
@@ -400,6 +405,9 @@ object HistoryBackup {
         /** Whether the line most recently returned ended with a line feed (false for a final unterminated line). */
         var terminated = true
             private set
+
+        /** True when more characters can be read without waiting. */
+        fun ready(): Boolean = reader.ready()
 
         fun next(): String? {
             val text = StringBuilder()

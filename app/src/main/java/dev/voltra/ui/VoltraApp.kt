@@ -285,6 +285,18 @@ fun VoltraApp(
                         } else {
                             Text(stringResource(R.string.dialog_import_nothing))
                         }
+                        // Each choice lists what it would not keep, with its own retention window.
+                        if (merge.notKept > 0) {
+                            Text(
+                                stringResource(
+                                    R.string.dialog_import_merge_not_kept,
+                                    merge.tooRecent,
+                                    merge.outsideRetention,
+                                    merge.retentionDays,
+                                    merge.overCap,
+                                ),
+                            )
+                        }
                         if (replace != null) {
                             Text(
                                 stringResource(
@@ -293,20 +305,19 @@ fun VoltraApp(
                                     replace.stored,
                                 ),
                             )
+                            if (replace.notKept > 0) {
+                                Text(
+                                    stringResource(
+                                        R.string.dialog_import_replace_not_kept,
+                                        replace.tooRecent,
+                                        replace.outsideRetention,
+                                        replace.retentionDays,
+                                        replace.overCap,
+                                    ),
+                                )
+                            }
                         } else {
                             Text(stringResource(R.string.dialog_import_legacy))
-                        }
-                        val shown = replace ?: merge
-                        if (shown.notKept > 0) {
-                            Text(
-                                stringResource(
-                                    R.string.dialog_import_not_kept,
-                                    shown.tooRecent,
-                                    shown.outsideRetention,
-                                    shown.retentionDays,
-                                    shown.overCap,
-                                ),
-                            )
                         }
                     }
                 },
@@ -475,6 +486,7 @@ fun VoltraApp(
                             onExportBackup = ::triggerBackupExport,
                             onExportSessionsCsv = ::triggerSessionsExport,
                             onImportBackup = { importLauncher.launch(arrayOf("*/*")) },
+                            onCancelImportRead = viewModel::cancelImportRead,
                             onRequestClearHistory = viewModel::requestClearHistory,
                         )
                     }

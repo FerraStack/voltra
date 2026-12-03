@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -18,6 +19,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -73,6 +75,7 @@ fun SettingsScreen(
     onExportBackup: () -> Unit,
     onExportSessionsCsv: () -> Unit,
     onImportBackup: () -> Unit,
+    onCancelImportRead: () -> Unit,
     onRequestClearHistory: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -406,10 +409,29 @@ fun SettingsScreen(
                     }
                     OutlinedButton(
                         onClick = onImportBackup,
-                        enabled = !state.historyBusy,
+                        enabled = !state.historyBusy && !state.importReading,
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(stringResource(R.string.action_import_backup))
+                    }
+                }
+                if (state.importReading) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = stringResource(R.string.import_reading),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onCancelImportRead) {
+                            Text(stringResource(R.string.action_cancel))
+                        }
                     }
                 }
                 Spacer(Modifier.height(10.dp))

@@ -1,5 +1,8 @@
 package dev.voltra
 
+import java.nio.ByteBuffer
+import java.security.MessageDigest
+
 enum class ImportMode { MERGE, REPLACE }
 
 /** Why an import was stopped before it changed anything. */
@@ -41,22 +44,33 @@ data class ImportOutcome(
     /** Samples on this device after the import. */
     val totalAfter: Int,
     /**
-     * Fingerprint of the stored rows a replace would delete (0 for a merge, which deletes nothing). It makes the
-     * consent specific: a row recorded while the dialog was open changes it, so the old consent no longer applies.
+     * SHA-256 of the stored rows a replace would delete (empty for a merge, which deletes nothing). It makes the
+     * consent specific: any row recorded, pruned or changed while the dialog was open changes it, so the old consent
+     * no longer applies. (A 32-bit hash is not enough: two different histories can collide.)
      */
-    val existingFingerprint: Int = 0,
+    val existingFingerprint: String = "",
+    /** SHA-256 of the rows from the file that this import stores, in order: the exact rows the user agreed to. */
+    val keptFingerprint: String = "",
 ) {
     /**
-     * True when this outcome is the one the user was shown: same mode, same samples kept and dropped, same retention,
-     * and, for a replace, exactly the same stored rows being deleted.
+     * True when this outcome is the one the user was shown: same mode and retention, the same rows from the file
+     * stored, and every count the dialog showed (skipped as too recent, outside retention, over the cap, already
+     * present) unchanged. For a replace it is also exactly the same stored rows being deleted. Samples the collector
+     * adds to a merge do not matter, because a merge deletes nothing.
      */
     fun agreesWith(shown: ImportOutcome): Boolean =
         mode == shown.mode &&
-            stored == shown.stored &&
-            overCap == shown.overCap &&
             retentionDays == shown.retentionDays &&
+            received == shown.received &&
+            tooRecent == shown.tooRecent &&
+            duplicates == shown.duplicates &&
+            stored == shown.stored &&
+            outsideRetention == shown.outsideRetention &&
+            overCap == shown.overCap &&
             existingLost == shown.existingLost &&
-            existingFingerprint == shown.existingFingerprint
+            keptFingerprint == shown.keptFingerprint &&
+            existingFingerprint == shown.existingFingerprint &&
+            (mode == ImportMode.MERGE || totalAfter == shown.totalAfter)
 
     /** Samples from the file that are read but not kept for any reason other than being duplicates. */
     val notKept: Int get() = tooRecent + outsideRetention + overCap
@@ -78,10 +92,16 @@ class ImportPlan(val outcome: ImportOutcome, val samples: List<Observation>)
  *     the collector would prune on its next saves is not "restored".
  *  4. If the history would exceed the sample cap, the oldest rows *of the file* (by time, earlier position first on a
  *     tie) are dropped. A merge never evicts a stored row, so no input order can push out newer local history.
+ *     The cap is [CAPACITY], one below the table's size limit: the recorder evicts the first row by insertion order
+ *     when its next save would exceed [HistoryStore.MAX_SAMPLES], and that save follows an import immediately, so the
+ *     import leaves that one slot free instead of letting its own refresh evict a row.
  */
 object ImportPlanner {
     /** Same size as the recorder's late-reader window in [HistoryStore.record]. */
     const val RECENT_MARGIN_MS = 120_000L
+
+    /** Rows an import may leave in the table: room is kept for the recorder's very next save. */
+    const val CAPACITY = HistoryStore.MAX_SAMPLES - 1
 
     fun retentionAfter(
         mode: ImportMode,
@@ -114,7 +134,7 @@ object ImportPlanner {
         val durable = fresh.filter { it.time >= oldest }
         val outsideRetention = fresh.size - durable.size
 
-        val room = (HistoryStore.MAX_SAMPLES - base.size).coerceAtLeast(0)
+        val room = (CAPACITY - base.size).coerceAtLeast(0)
         val kept = newestOf(durable, room)
         val overCap = durable.size - kept.size
 
@@ -131,10 +151,42 @@ object ImportPlanner {
                 overCap = overCap,
                 existingLost = if (mode == ImportMode.REPLACE) existing.size else 0,
                 totalAfter = samples.size,
-                existingFingerprint = if (mode == ImportMode.REPLACE) existing.hashCode() else 0,
+                existingFingerprint = if (mode == ImportMode.REPLACE) fingerprint(existing) else "",
+                keptFingerprint = fingerprint(kept),
             ),
             samples = samples,
         )
+    }
+
+    /** SHA-256 over every column of every row, in order, so two different row lists never share a fingerprint. */
+    internal fun fingerprint(rows: List<Observation>): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteBuffer.allocate(64)
+        buffer.putInt(rows.size)
+        digest.update(buffer.array(), 0, buffer.position())
+        fun ByteBuffer.tag(value: Int): ByteBuffer = put(value.toByte())
+        for (row in rows) {
+            buffer.clear()
+            buffer.putLong(row.time)
+            buffer.putInt(row.level)
+            buffer.tag(if (row.plugged) 1 else 0)
+            buffer.tag(if (row.charging) 1 else 0)
+            // Each optional column is a presence tag followed by its value, so null and 0 never look alike.
+            val counter = row.counter
+            if (counter == null) buffer.tag(0) else buffer.tag(1).putInt(counter)
+            val temperature = row.temperature
+            if (temperature == null) buffer.tag(0) else buffer.tag(1).putInt(temperature.toRawBits())
+            val screenOn = row.screenOn
+            buffer.tag(if (screenOn == null) 0 else if (screenOn) 2 else 1)
+            val plugType = row.plugType
+            if (plugType == null) buffer.tag(0) else buffer.tag(1).putInt(plugType)
+            val current = row.currentMicroamps
+            if (current == null) buffer.tag(0) else buffer.tag(1).putInt(current)
+            val voltage = row.voltageMv
+            if (voltage == null) buffer.tag(0) else buffer.tag(1).putInt(voltage)
+            digest.update(buffer.array(), 0, buffer.position())
+        }
+        return HistoryBackup.hex(digest.digest())
     }
 
     /** The [keep] newest rows of [rows] by time, in their original order; on equal times the later position stays. */

@@ -287,6 +287,28 @@ class HistoryStore(
 
     fun retentionDays(): Int = retentionDays(readableDatabase)
 
+    /**
+     * Time of the reading the recorder itself saved last, kept apart from the rows so that rows added by an import
+     * cannot stand in for it (see [record]). Null when the recorder has not saved since the history was last
+     * emptied, or before this value existed.
+     */
+    private fun lastRecordedMs(db: SQLiteDatabase): Long? =
+        db.rawQuery("SELECT value FROM history_settings WHERE key = '$KEY_LAST_RECORDED'", null).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getLong(0) else null
+        }
+
+    private fun setLastRecordedMs(db: SQLiteDatabase, time: Long) {
+        val values = ContentValues().apply {
+            put("key", KEY_LAST_RECORDED)
+            put("value", time)
+        }
+        check(db.insertWithOnConflict("history_settings", null, values, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
+    }
+
+    private fun forgetLastRecorded(db: SQLiteDatabase) {
+        db.delete("history_settings", "key = ?", arrayOf(KEY_LAST_RECORDED))
+    }
+
     fun setRetentionDays(days: Int, now: Long = System.currentTimeMillis()) {
         require(days in RETENTION_OPTIONS)
         val db = writableDatabase
@@ -336,7 +358,10 @@ class HistoryStore(
                 return
             }
             val clockChanged = latest != null && r.time < latest[0]
-            val suspiciousForwardJump = latest != null && r.time - latest[0] > MAX_FORWARD_JUMP_MS
+            // The jump is measured from the last reading the recorder saved, not from the last row: an import can
+            // add rows newer than that, and they must not hide a clock jump from this guard.
+            val previousSaved = if (latest == null) null else lastRecordedMs(db) ?: latest[0]
+            val suspiciousForwardJump = previousSaved != null && r.time - previousSaved > MAX_FORWARD_JUMP_MS
             val temperatureChanged = r.temperature != null && latest != null &&
                 (latest[6] == Long.MIN_VALUE || abs((r.temperature * 10).roundToInt().toLong() - latest[6]) >= 20)
             val shouldSave = latest == null ||
@@ -362,6 +387,7 @@ class HistoryStore(
                     r.voltage?.let { put("voltage_mv", it) }
                 }
                 db.insertWithOnConflict("samples", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                setLastRecordedMs(db, r.time)
                 // Guard against clock forward jumps (> 365 days) wiping historical data.
                 if (!suspiciousForwardJump) {
                     db.delete("samples", "time < ?", arrayOf((r.time - retentionDays(db) * DAY_MS).toString()))
@@ -435,6 +461,7 @@ class HistoryStore(
             val existing = readObservations(db)
             val plan = ImportPlanner.plan(samples, existing, mode, currentRetention, backupRetentionDays, now)
             val outcome = plan.outcome
+            afterPlanInTransaction?.invoke()
             if (expected != null && !outcome.agreesWith(expected)) throw ImportException(ImportRefusal.PLAN_CHANGED)
             if (outcome.stored == 0) {
                 if (mode == ImportMode.REPLACE) throw ImportException(ImportRefusal.NOTHING_TO_RESTORE)
@@ -448,6 +475,13 @@ class HistoryStore(
                     put("value", outcome.retentionDays)
                 }
                 check(db.insertWithOnConflict("history_settings", null, values, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
+            }
+            if (mode == ImportMode.REPLACE) {
+                forgetLastRecorded(db)
+            } else if (existing.isNotEmpty() && lastRecordedMs(db) == null) {
+                // History from before the marker existed: pin it to the newest stored row so rows added below do not
+                // become the recorder's reference.
+                setLastRecordedMs(db, existing.last().time)
             }
             db.delete("samples", null, null)
             insertSamples(db, plan.samples)
@@ -481,8 +515,23 @@ class HistoryStore(
     }
 
     fun clear() {
-        writableDatabase.delete("samples", null, null)
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("samples", null, null)
+            forgetLastRecorded(db)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
+
+    /**
+     * Test seam: runs inside [importSamples]' transaction, after the plan is computed and before anything is written,
+     * so a test can hold the write lock open while a collector write queues behind it. Always null in the app.
+     */
+    @Volatile
+    internal var afterPlanInTransaction: (() -> Unit)? = null
 
     companion object {
         const val DEFAULT_DB_NAME = "history.db"
@@ -492,6 +541,7 @@ class HistoryStore(
         const val BUSY_TIMEOUT_MS = 5000
         const val DAY_MS = 24 * 60 * 60_000L
         const val MAX_FORWARD_JUMP_MS = 365L * DAY_MS
+        private const val KEY_LAST_RECORDED = "last_recorded_ms"
         val RETENTION_OPTIONS = listOf(7, 30, 90)
 
         @Volatile

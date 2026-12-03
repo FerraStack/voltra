@@ -23,6 +23,7 @@ import dev.voltra.ImportMode
 import dev.voltra.ImportOutcome
 import dev.voltra.ImportPreview
 import dev.voltra.ImportRefusal
+import dev.voltra.ProviderRead
 import dev.voltra.LowBatteryAlert
 import dev.voltra.MonitorService
 import dev.voltra.R
@@ -31,7 +32,9 @@ import dev.voltra.TemperatureAlert
 import dev.voltra.TemperatureUnit
 import dev.voltra.ThemeMode
 import dev.voltra.ui.components.ChartMetric
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -80,10 +83,12 @@ data class VoltraUiState(
     val confirmClearDialog: Boolean = false,
     val pendingRetentionDays: Int? = null,
     val importBusy: Boolean = false,
+    /** A picked file is being read and checked. This does not touch the history, so it never blocks sampling. */
+    val importReading: Boolean = false,
     val importPreview: ImportPreview? = null,
     val confirmReplaceDialog: Boolean = false,
 ) {
-    /** True while a history-changing operation runs; sampling snapshots and other history edits wait. */
+    /** True while a history-changing operation runs; sampling snapshots and other history edits wait. Reading a file is not one. */
     val historyBusy: Boolean get() = retentionBusy || importBusy
 }
 
@@ -94,6 +99,9 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** The validated backup the user is looking at in the import dialog; large, so kept out of UI state. */
     private var pendingImport: BackupContents? = null
+
+    /** The running read of a picked file, so the user can abandon a provider that never answers. */
+    private var importReadJob: Job? = null
 
     private val _uiState = MutableStateFlow(loadInitialState())
     val uiState: StateFlow<VoltraUiState> = _uiState.asStateFlow()
@@ -487,28 +495,38 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /** Reads and validates the picked file without touching the history database, then asks the user what to do. */
+    /**
+     * Reads and validates the picked file without touching the history database, then asks the user what to do. The
+     * read is bounded and cancellable ([ProviderRead]) and is not a history operation: sampling and the other
+     * history controls keep working while a slow or stalled provider is read.
+     */
     fun onImportFilePicked(uri: Uri) {
-        if (_uiState.value.historyBusy) return
-        _uiState.update { it.copy(importBusy = true) }
-        viewModelScope.launch {
-            val outcome = withContext(Dispatchers.IO) {
-                runCatching {
-                    val stream = app.contentResolver.openInputStream(uri)
-                        ?: throw BackupException(BackupError.UNREADABLE)
-                    val contents = HistoryBackup.readAndClose(stream.bufferedReader())
-                    contents to repository.previewImport(contents)
-                }
-            }
-            outcome.onSuccess { (contents, preview) ->
+        if (_uiState.value.historyBusy || _uiState.value.importReading) return
+        _uiState.update { it.copy(importReading = true) }
+        importReadJob = viewModelScope.launch {
+            try {
+                val contents = ProviderRead.read(
+                    open = { app.contentResolver.openInputStream(uri) },
+                    parse = { stream -> HistoryBackup.readAndClose(stream.bufferedReader()) },
+                )
+                val preview = withContext(Dispatchers.IO) { repository.previewImport(contents) }
                 pendingImport = contents
-                _uiState.update { it.copy(importBusy = false, importPreview = preview) }
-            }.onFailure { error ->
+                _uiState.update { it.copy(importReading = false, importPreview = preview) }
+            } catch (e: CancellationException) {
+                _snackbarMessages.tryEmit(app.getString(R.string.msg_import_cancelled))
+                throw e
+            } catch (e: Exception) {
                 pendingImport = null
-                _uiState.update { it.copy(importBusy = false) }
-                _snackbarMessages.tryEmit(app.getString(R.string.msg_import_refused, importErrorText(error)))
+                _snackbarMessages.tryEmit(app.getString(R.string.msg_import_refused, importErrorText(e)))
+            } finally {
+                _uiState.update { it.copy(importReading = false) }
             }
         }
+    }
+
+    /** Gives up on a file that is still being read; the history was never touched. */
+    fun cancelImportRead() {
+        importReadJob?.cancel()
     }
 
     fun dismissImport() {
@@ -605,6 +623,7 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
             BackupError.INVALID_ROW -> app.getString(R.string.err_import_row, backup?.line ?: 0)
             BackupError.TOO_LARGE -> app.getString(R.string.err_import_too_large)
             BackupError.EMPTY -> app.getString(R.string.err_import_empty)
+            BackupError.TIMED_OUT -> app.getString(R.string.err_import_stalled)
             BackupError.UNREADABLE, null -> app.getString(R.string.err_import_unreadable)
         }
     }

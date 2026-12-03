@@ -135,10 +135,11 @@ class ImportPlannerTest {
         val stored = listOf(obs(now - 1_000_000L, 11), obs(now - 900_000L, 12), obs(now - 800_000L, 13))
         val file = (0 until HistoryStore.MAX_SAMPLES).map { obs(now - 10 * minute - (HistoryStore.MAX_SAMPLES - 1 - it) * 1_000L, 50) }
         val outcome = plan(file, stored).outcome
-        assertEquals(HistoryStore.MAX_SAMPLES, outcome.totalAfter)
-        assertEquals(3, outcome.overCap)
+        // One slot stays free for the recorder's next save, so the import fills at most CAPACITY rows.
+        assertEquals(ImportPlanner.CAPACITY, outcome.totalAfter)
+        assertEquals(4, outcome.overCap)
         assertEquals(0, outcome.existingLost)
-        assertEquals(HistoryStore.MAX_SAMPLES - 3, outcome.stored)
+        assertEquals(ImportPlanner.CAPACITY - 3, outcome.stored)
     }
 
     @Test
@@ -201,16 +202,16 @@ class ImportPlannerTest {
         val first = obs(now - 5 * minute, 90)
         val older = (0 until cap - 1).map { obs(now - 20 * day + it * 1_000L, 22) }
         val result = plan(listOf(first) + older, local)
-        assertEquals(cap, result.outcome.totalAfter)
+        assertEquals(ImportPlanner.CAPACITY, result.outcome.totalAfter)
         assertEquals(0, result.outcome.existingLost)
-        assertEquals(5_000, result.outcome.stored)
-        assertEquals(cap - 5_000, result.outcome.overCap)
+        assertEquals(4_999, result.outcome.stored)
+        assertEquals(cap - 4_999, result.outcome.overCap)
         // Every local row survives, in its original relative order, and so does the newest row of the file.
         assertEquals(local, result.samples.filter { it.level == 11 })
         assertTrue(first in result.samples)
         // The rows kept from the file are its newest by time, in file order.
         val keptOlder = result.samples.filter { it.level == 22 }
-        assertEquals(older.takeLast(4_999), keptOlder)
+        assertEquals(older.takeLast(4_998), keptOlder)
     }
 
     @Test
@@ -238,12 +239,12 @@ class ImportPlannerTest {
 
     @Test
     fun mergeConsentFailsWhenTheLastFreeSlotIsTaken() {
-        val stored = recent(cap - 1, 10 * minute, 30_000L, 11)
+        val stored = recent(cap - 2, 10 * minute, 30_000L, 11)
         val file = listOf(obs(now - 3 * minute, 99))
         val shown = plan(file, stored).outcome
         assertEquals(1, shown.stored)
         assertEquals(0, shown.overCap)
-        // The collector stored the 20,000th row: the preview promised an addition that no longer fits.
+        // The collector took the last slot an import may use: the preview promised an addition that no longer fits.
         val later = plan(file, stored + obs(now - 4 * minute, 12)).outcome
         assertTrue(!later.agreesWith(shown))
         assertEquals(0, later.existingLost)
@@ -256,5 +257,67 @@ class ImportPlannerTest {
         val result = plan(listOf(negative), listOf(zero))
         assertEquals(0, result.outcome.stored)
         assertEquals(1, result.outcome.duplicates)
+    }
+
+    @Test
+    fun anImportLeavesOneSlotForTheRecordersNextSave() {
+        // Merge: one stored row plus a full-size file. Replace: the same file alone. Neither may fill the table.
+        val local = listOf(obs(now - 20 * day, 11))
+        val file = (0 until cap - 1).map { obs(now - 19 * day + it * minute, 22) }
+        val merge = plan(file, local)
+        assertEquals(ImportPlanner.CAPACITY, merge.outcome.totalAfter)
+        assertEquals(local, merge.samples.filter { it.level == 11 })
+        val replace = plan(file + obs(now - 10 * minute, 23), local, ImportMode.REPLACE)
+        assertEquals(ImportPlanner.CAPACITY, replace.outcome.totalAfter)
+        assertEquals(1, replace.outcome.overCap)
+    }
+
+    @Test
+    fun replaceConsentIsNotFooledByAHashCollisionBetweenTwoHistories() {
+        // Timestamps whose Long.hashCode is the same: the former 32-bit List.hashCode fingerprint could not tell the
+        // two one-row histories apart, so a row recorded and another pruned in the meantime kept the consent valid.
+        val first = 1_791_410_065_410L
+        val second = 1_800_000_000_000L
+        assertEquals(first.hashCode(), second.hashCode())
+        assertEquals(listOf(obs(first, 50)).hashCode(), listOf(obs(second, 50)).hashCode())
+        val file = listOf(obs(now - 2 * day, 70))
+        val shown = plan(file, listOf(obs(first, 50)), ImportMode.REPLACE).outcome
+        val later = plan(file, listOf(obs(second, 50)), ImportMode.REPLACE).outcome
+        assertEquals(shown.existingLost, later.existingLost)
+        assertTrue(!later.agreesWith(shown))
+    }
+
+    @Test
+    fun consentFailsWhenTheKeptOrSkippedRowsSwapWhileTheCountsStayTheSame() {
+        // 7-day window. Preview: row A (7 days minus a minute old) is kept and row B (one minute old) is too recent.
+        // Four minutes later A has expired and B is eligible: one kept, one skipped in both, yet different rows.
+        val a = obs(now - 7 * day + minute, 1)
+        val b = obs(now - minute, 2)
+        for (mode in ImportMode.values()) {
+            val shown = plan(listOf(a, b), mode = mode, current = 7, backup = 7).outcome
+            val later = plan(listOf(a, b), mode = mode, current = 7, backup = 7, at = now + 4 * minute).outcome
+            assertEquals(mode.name, shown.stored, later.stored)
+            assertEquals(mode.name, shown.overCap, later.overCap)
+            assertEquals(1, shown.tooRecent)
+            assertEquals(1, later.outsideRetention)
+            assertTrue(mode.name, !later.agreesWith(shown))
+            assertTrue(mode.name, shown.keptFingerprint != later.keptFingerprint)
+        }
+    }
+
+    @Test
+    fun theKeptRowsFingerprintSeesEveryColumnAndTheOrder() {
+        val row = obs(now - day, 50)
+        val base = ImportPlanner.fingerprint(listOf(row))
+        val variants = listOf(
+            row.copy(time = row.time + 1), row.copy(level = 51), row.copy(plugged = true), row.copy(charging = true),
+            row.copy(counter = 0), row.copy(temperature = 0f), row.copy(screenOn = false), row.copy(screenOn = null),
+            row.copy(plugType = 1), row.copy(currentMicroamps = 0), row.copy(voltageMv = 3901), row.copy(voltageMv = null),
+        )
+        variants.forEach { assertTrue("$it", ImportPlanner.fingerprint(listOf(it)) != base) }
+        val other = obs(now - 2 * day, 60)
+        assertTrue(ImportPlanner.fingerprint(listOf(row, other)) != ImportPlanner.fingerprint(listOf(other, row)))
+        assertEquals(base, ImportPlanner.fingerprint(listOf(row.copy())))
+        assertEquals(64, base.length)
     }
 }
