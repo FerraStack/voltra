@@ -473,7 +473,54 @@ class HistoryBackupTest {
         ) + Observation(1, 0, plugged = false, charging = false, counter = null, temperature = null) +
             Observation(Long.MAX_VALUE, 100, plugged = true, charging = true, counter = null, temperature = 0.1f)
         val read = HistoryBackup.read(StringReader(encode(contents(extremes))))
-        assertEquals(extremes, read.samples)
+        // Everything reads back unchanged except a negative zero, which is stored (and so exported) as zero.
+        assertEquals(extremes.map { it.canonical() }, read.samples)
+        assertEquals(0, read.samples[4].temperature!!.toRawBits())
+    }
+
+    @Test
+    fun negativeZeroTemperatureIsReadAsZeroSoReimportingIsIdempotent() {
+        val row = "1700000000000,80,true,false,,-0.0,,,,"
+        val parsed = HistoryBackup.read(StringReader(CsvExport.HEADER + "\n" + row + "\n")).samples.single()
+        assertEquals(0, parsed.temperature!!.toRawBits())
+        assertEquals(parsed, Observation(parsed.time, 80, plugged = true, charging = false, counter = null, temperature = 0f))
+        // The same row written as a sealed backup reads the same way.
+        val sealedRead = HistoryBackup.read(StringReader(sealed(header.toMutableList().also { it[4] = "#sample_count=1" } + row)))
+        assertEquals(parsed, sealedRead.samples.single())
+    }
+
+    @Test
+    fun newerSchemaIsRefusedAsSoonAsItsVersionIsReadEvenWithAnOverlongColumnLine() {
+        val longColumns = (1..60).joinToString(",") { "future_column_$it" }
+        assertTrue(longColumns.length > HistoryBackup.MAX_LINE_CHARS)
+        val text = listOf(
+            "#voltra-backup",
+            "#format_version=1",
+            "#schema_version=${HistoryStore.SCHEMA_VERSION + 1}",
+            "#retention_days=30",
+            "#sample_count=1",
+            longColumns,
+            "1,2,3",
+        ).joinToString("\n", postfix = "\n")
+        assertRefused(BackupError.NEWER_SCHEMA, text)
+        // The limits are not relaxed for the supported schema: the same overlong line there is still too large.
+        val current = text.replace("#schema_version=${HistoryStore.SCHEMA_VERSION + 1}", "#schema_version=${HistoryStore.SCHEMA_VERSION}")
+        assertRefused(BackupError.TOO_LARGE, current)
+    }
+
+    @Test
+    fun writingAnEmptyBackupIsRefusedBeforeAnythingIsWritten() {
+        val out = StringWriter()
+        val e = try {
+            HistoryBackup.write(out, contents(emptyList()))
+            throw AssertionError("Expected the empty export to be refused")
+        } catch (e: BackupException) {
+            e
+        }
+        assertEquals(BackupError.EMPTY, e.error)
+        assertEquals("", out.toString())
+        // Everything the writer does produce is accepted by the reader.
+        assertEquals(samples, HistoryBackup.read(StringReader(encode())).samples)
     }
 
     @Test

@@ -468,16 +468,22 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun writeDocument(uri: Uri, successMessage: Int, write: (Writer) -> Unit) {
         viewModelScope.launch {
-            val succeeded = withContext(Dispatchers.IO) {
+            val failure = withContext(Dispatchers.IO) {
                 runCatching {
                     val stream = app.contentResolver.openOutputStream(uri) ?: error("Unable to open output stream")
                     stream.bufferedWriter().use(write)
                 }.onFailure {
-                    // Do not leave a half-written file behind.
+                    // Do not leave a half-written (or empty) file behind.
                     runCatching { DocumentsContract.deleteDocument(app.contentResolver, uri) }
-                }.isSuccess
+                }.exceptionOrNull()
             }
-            _snackbarMessages.tryEmit(app.getString(if (succeeded) successMessage else R.string.msg_export_failed))
+            // The history can be cleared between the picker opening and the write; that is reported as empty.
+            val message = when {
+                failure == null -> successMessage
+                (failure as? BackupException)?.error == BackupError.EMPTY -> R.string.msg_export_empty
+                else -> R.string.msg_export_failed
+            }
+            _snackbarMessages.tryEmit(app.getString(message))
         }
     }
 

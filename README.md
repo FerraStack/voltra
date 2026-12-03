@@ -50,7 +50,7 @@ Exported files are named `voltra-history-YYYY-MM-DD.csv` with the following colu
 
 ## Backup and Import
 
-Settings → History & Data can export a history backup (`voltra-backup-YYYY-MM-DD.voltra`) and import it on another phone, entirely offline through Android's file picker (no storage permission, no network). Import validates the whole file first, shows the date range and counts, and lets you **merge** (samples are de-duplicated by timestamp) or **replace** (asks for confirmation). Any failure leaves your existing history untouched. Backups are plain text and not encrypted. The file layout, units, and limits are documented in [docs/BACKUP_FORMAT.md](docs/BACKUP_FORMAT.md). A sessions CSV (`voltra-sessions-YYYY-MM-DD.csv`) is also available for spreadsheets.
+Settings → History & Data can export a history backup (`voltra-backup-YYYY-MM-DD.voltra`) and import it on another phone, entirely offline through Android's file picker (no storage permission, no network). Import validates the whole file first, shows the date range and counts, and lets you **merge** (adds only samples that are not already stored, comparing the complete row, and never deletes anything on the device) or **replace** (asks for confirmation). Any failure leaves your existing history untouched. Backups are plain text and not encrypted. The file layout, units, and limits are documented in [docs/BACKUP_FORMAT.md](docs/BACKUP_FORMAT.md). A sessions CSV (`voltra-sessions-YYYY-MM-DD.csv`) is also available for spreadsheets.
 
 ## Build
 

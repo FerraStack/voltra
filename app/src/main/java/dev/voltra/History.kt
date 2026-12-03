@@ -28,7 +28,14 @@ data class Observation(
     val plugType: Int? = null,
     val currentMicroamps: Int? = null,
     val voltageMv: Int? = null,
-)
+) {
+    /**
+     * The value SQLite hands back for this row. A REAL column does not keep the sign of zero (a stored -0.0 reads as
+     * 0.0) while data-class equality tells the two apart, so rows are compared and written in this canonical form.
+     */
+    fun canonical(): Observation =
+        if (temperature != null && temperature == 0f && temperature.toRawBits() != 0) copy(temperature = 0f) else this
+}
 
 data class BatterySession(
     val start: Observation,
@@ -391,7 +398,7 @@ class HistoryStore(
                         plugType = if (c.isNull(7)) null else c.getInt(7),
                         currentMicroamps = if (c.isNull(8)) null else c.getInt(8),
                         voltageMv = if (c.isNull(9)) null else c.getInt(9),
-                    ),
+                    ).canonical(),
                 )
             }
         }
@@ -400,12 +407,14 @@ class HistoryStore(
 
     /**
      * Imports already-validated [samples] in one transaction. The plan ([ImportPlanner]) is computed inside the
-     * transaction from the rows and retention actually stored at that moment, so a collector write, a retention change
-     * or the passage of time since the summary was shown cannot slip past it:
-     *  - if [expected] (the outcome the user agreed to) no longer matches, [ImportRefusal.PLAN_CHANGED] is thrown;
+     * transaction, which holds the database write lock, from the rows and retention actually stored at that moment, so
+     * a collector write, a retention change or the passage of time since the summary was shown cannot slip past it:
+     *  - if [expected] (the outcome the user agreed to) no longer matches, [ImportRefusal.PLAN_CHANGED] is thrown and
+     *    nothing changes. For a replace that includes the exact set of stored rows being deleted;
      *  - a replace that would store nothing is refused ([ImportRefusal.NOTHING_TO_RESTORE]) instead of erasing history;
      *  - a replace needs [backupRetentionDays], which only a checksummed backup carries ([ImportRefusal.REPLACE_NOT_ALLOWED]).
-     * Any exception rolls everything back: previous rows and retention setting stay as they were.
+     * A merge never deletes a stored row. Any exception rolls everything back: previous rows and retention setting
+     * stay as they were.
      */
     fun importSamples(
         samples: List<Observation>,

@@ -286,11 +286,11 @@
     <string name="action_export_sessions_csv">Export sessions CSV</string>
     <string name="dialog_import_title">Import history backup?</string>
     <string name="dialog_import_range">%1$d samples from %2$s to %3$s.</string>
-    <string name="dialog_import_merge_line">Merge adds %1$d new samples to your history; %2$d are already on this device.</string>
+    <string name="dialog_import_merge_line">Merge adds %1$d new samples to your history and deletes nothing; %2$d are already on this device.</string>
     <string name="dialog_import_replace_line">Replace deletes the %1$d samples on this device and keeps %2$d from the backup.</string>
     <string name="dialog_import_not_kept">Not kept: %1$d too recent or dated in the future, %2$d older than the %3$d-day retention window, %4$d over the history size limit.</string>
     <string name="dialog_import_legacy">This is a plain sample CSV. It cannot be checked for completeness, so it can only be merged.</string>
-    <string name="dialog_import_nothing">Nothing in this file can be added: its samples are already here, too recent, or outside the retention window.</string>
+    <string name="dialog_import_nothing">Nothing in this file can be added: its samples are already here, too recent, outside the retention window, or the history is full.</string>
     <string name="action_merge">Merge</string>
     <string name="action_replace_ellipsis">Replace…</string>
     <string name="dialog_replace_title">Replace all history?</string>

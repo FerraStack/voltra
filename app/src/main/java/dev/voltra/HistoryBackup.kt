@@ -84,6 +84,8 @@ object HistoryBackup {
         "voltra-backup-${SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMs))}.voltra"
 
     fun write(writer: Writer, contents: BackupContents) {
+        // The reader refuses a backup without samples, so none is written; checked before the first byte is output.
+        if (contents.samples.isEmpty()) throw BackupException(BackupError.EMPTY, 0, "There is no history to back up")
         val retention = requireNotNull(contents.retentionDays) { "A backup needs a retention setting" }
         require(retention in HistoryStore.RETENTION_OPTIONS) { "Unsupported retention: $retention" }
         val digest = MessageDigest.getInstance("SHA-256")
@@ -106,9 +108,11 @@ object HistoryBackup {
 
     /**
      * The row text for [sample], proven to read back as exactly the same sample. Anything the reader would refuse or
-     * change makes the export fail instead of producing a backup that cannot be restored.
+     * change makes the export fail instead of producing a backup that cannot be restored. The only normalization is
+     * [Observation.canonical] (a negative zero temperature is written as zero, as the database stores it).
      */
-    private fun checkedRow(sample: Observation): String {
+    private fun checkedRow(original: Observation): String {
+        val sample = original.canonical()
         val text = CsvExport.formatRow(sample)
         val parsed = try {
             parseRow(text, 0)
@@ -227,6 +231,11 @@ object HistoryBackup {
                 throw BackupException(BackupError.INVALID_HEADER, lines.number, "Duplicate header $key")
             }
             if (key == "format_version") checkFormatVersion(headers.getValue(key), lines.number)
+            // A newer schema may lay out its columns differently (even with a longer column line than this reader
+            // accepts), so it is refused as soon as its version is read, before any later line is looked at.
+            if (key == "schema_version" && (headers.getValue(key).toIntOrNull() ?: 0) > HistoryStore.SCHEMA_VERSION) {
+                throw BackupException(BackupError.NEWER_SCHEMA, lines.number, "Backup schema ${headers.getValue(key)} is newer than ${HistoryStore.SCHEMA_VERSION}")
+            }
         }
 
         // Version metadata is judged before any schema-specific layout, so a file from a newer Voltra whose columns
@@ -366,7 +375,7 @@ object HistoryBackup {
             plugType = plugType,
             currentMicroamps = current,
             voltageMv = voltage,
-        )
+        ).canonical()
     }
 
     private val NEWLINE = byteArrayOf('\n'.code.toByte())

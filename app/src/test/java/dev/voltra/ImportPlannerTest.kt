@@ -146,9 +146,11 @@ class ImportPlannerTest {
         assertEquals(90, plan(listOf(obs(now - day, 1)), current = 30, backup = 90).outcome.retentionDays)
         assertEquals(30, plan(listOf(obs(now - day, 1)), current = 30, backup = 7).outcome.retentionDays)
         assertEquals(7, plan(listOf(obs(now - day, 1)), mode = ImportMode.REPLACE, current = 30, backup = 7).outcome.retentionDays)
-        // A year-old history is kept as is (clock-jump guard), exactly like HistoryStore.record.
+        // An archive older than the window is not "restored": the recorder would prune it on its next saves.
         val old = listOf(obs(now - 400 * day, 1), obs(now - 399 * day, 2))
-        assertEquals(2, plan(old, mode = ImportMode.REPLACE, backup = 7).outcome.stored)
+        val archive = plan(old, listOf(obs(now - 10 * minute, 3)), mode = ImportMode.REPLACE, backup = 7).outcome
+        assertEquals(0, archive.stored)
+        assertEquals(2, archive.outsideRetention)
     }
 
     @Test
@@ -162,5 +164,97 @@ class ImportPlannerTest {
         assertTrue(!plan(file, current = 90, backup = 30).outcome.agreesWith(shown.copy(retentionDays = 30)))
         // Time moved so the sample is now outside the window.
         assertTrue(!plan(file, at = now + 40 * day).outcome.agreesWith(shown))
+    }
+
+    private val cap = HistoryStore.MAX_SAMPLES
+
+    /** [count] stored rows ending [endAgo] ms before now, [step] ms apart, oldest first. */
+    private fun recent(count: Int, endAgo: Long, step: Long, level: Int) =
+        (0 until count).map { obs(now - endAgo - (count - 1 - it) * step, level) }
+
+    @Test
+    fun mergeNeverEvictsAStoredRowAtTheCapAndCountsWhatItDropsFromTheFile() {
+        val stored = recent(cap, 10 * minute, 30_000L, 11)
+        val newer = obs(now - 3 * minute, 99)
+        val result = plan(listOf(newer), stored)
+        assertEquals(stored, result.samples)
+        assertEquals(0, result.outcome.stored)
+        assertEquals(1, result.outcome.overCap)
+        assertEquals(0, result.outcome.existingLost)
+        assertEquals(cap, result.outcome.totalAfter)
+    }
+
+    @Test
+    fun anUnverifiedFileIsPlannedLikeAnyMergeAndNeverDeletesStoredRows() {
+        // A legacy CSV (no retention in the file) cut exactly at a row boundary looks complete; it still cannot delete.
+        val stored = recent(cap, 10 * minute, 30_000L, 11)
+        val result = plan(listOf(obs(now - 3 * minute, 99)), stored, backup = null)
+        assertEquals(stored, result.samples)
+        assertEquals(0, result.outcome.existingLost)
+    }
+
+    @Test
+    fun aClockRollbackInTheFileCannotPushOutNewerLocalRows() {
+        // Local history is recent. The file's first row follows all of it; the remaining rows all predate it. The old
+        // planner emitted every local row first and cut that whole prefix when the cap was reached.
+        val local = recent(15_000, 10 * minute, 30_000L, 11)
+        val first = obs(now - 5 * minute, 90)
+        val older = (0 until cap - 1).map { obs(now - 20 * day + it * 1_000L, 22) }
+        val result = plan(listOf(first) + older, local)
+        assertEquals(cap, result.outcome.totalAfter)
+        assertEquals(0, result.outcome.existingLost)
+        assertEquals(5_000, result.outcome.stored)
+        assertEquals(cap - 5_000, result.outcome.overCap)
+        // Every local row survives, in its original relative order, and so does the newest row of the file.
+        assertEquals(local, result.samples.filter { it.level == 11 })
+        assertTrue(first in result.samples)
+        // The rows kept from the file are its newest by time, in file order.
+        val keptOlder = result.samples.filter { it.level == 22 }
+        assertEquals(older.takeLast(4_999), keptOlder)
+    }
+
+    @Test
+    fun capVictimsAreChosenByAgeWithStableTiesAndKeepFileOrder() {
+        val rows = listOf(obs(1_000, 1), obs(500, 2), obs(500, 3), obs(2_000, 4), obs(500, 5))
+        // Keep 3: drop the two oldest by time, the earlier of equal times first (levels 2 and 3), preserving order.
+        assertEquals(listOf(1, 4, 5), ImportPlanner.newestOf(rows, 3).map { it.level })
+        assertEquals(rows, ImportPlanner.newestOf(rows, 5))
+        assertEquals(emptyList<Observation>(), ImportPlanner.newestOf(rows, 0))
+    }
+
+    @Test
+    fun replaceConsentIsBoundToTheExactRowsBeingDeleted() {
+        val file = listOf(obs(now - 2 * day, 70))
+        val one = listOf(obs(now - 3 * day, 90))
+        val shown = plan(file, one, ImportMode.REPLACE).outcome
+        assertEquals(1, shown.existingLost)
+        assertTrue(plan(file, one, ImportMode.REPLACE, at = now).outcome.agreesWith(shown))
+        // A second row arrived while the dialog was open: the warning said one, the commit would delete two.
+        val two = one + obs(now - 5 * minute, 85)
+        assertTrue(!plan(file, two, ImportMode.REPLACE).outcome.agreesWith(shown))
+        // Same number of rows but a different row (one replaced): also not what was shown.
+        assertTrue(!plan(file, listOf(obs(now - 3 * day, 91)), ImportMode.REPLACE).outcome.agreesWith(shown))
+    }
+
+    @Test
+    fun mergeConsentFailsWhenTheLastFreeSlotIsTaken() {
+        val stored = recent(cap - 1, 10 * minute, 30_000L, 11)
+        val file = listOf(obs(now - 3 * minute, 99))
+        val shown = plan(file, stored).outcome
+        assertEquals(1, shown.stored)
+        assertEquals(0, shown.overCap)
+        // The collector stored the 20,000th row: the preview promised an addition that no longer fits.
+        val later = plan(file, stored + obs(now - 4 * minute, 12)).outcome
+        assertTrue(!later.agreesWith(shown))
+        assertEquals(0, later.existingLost)
+    }
+
+    @Test
+    fun negativeZeroTemperatureIsTheSameRowAsZero() {
+        val negative = obs(now - day, 50).copy(temperature = -0.0f)
+        val zero = obs(now - day, 50).copy(temperature = 0.0f)
+        val result = plan(listOf(negative), listOf(zero))
+        assertEquals(0, result.outcome.stored)
+        assertEquals(1, result.outcome.duplicates)
     }
 }

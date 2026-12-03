@@ -129,7 +129,7 @@ class HistoryImportTest {
                     existingLost = 2,
                     totalAfter = 4,
                 ),
-                result,
+                result.copy(existingFingerprint = 0),
             )
             assertEquals(incoming, store.observations())
             assertEquals(90, store.retentionDays())
@@ -185,12 +185,34 @@ class HistoryImportTest {
     }
 
     @Test
-    fun oldBackupBeyondTheClockJumpGuardIsNotPrunedAwayAtImport() {
+    fun replaceWithAnOldArchiveIsRefusedAndCollectionNeverEatsAnythingAfterwards() {
         HistoryStore(context, dbName).use { store ->
-            val incoming = listOf(obs(now - 400 * day, 70), obs(now - 399 * day, 60))
-            val result = store.importSamples(incoming, ImportMode.REPLACE, backupRetentionDays = 7, now = now)
-            assertEquals(2, result.totalAfter)
-            assertEquals(0, result.outsideRetention)
+            store.seed(now - 20 * 60_000L to 90, now - 10 * 60_000L to 91)
+            store.setRetentionDays(30, now)
+            val before = store.observations()
+            // A valid file whose only sample is 366 days old: the old planner exempted it from age pruning, replaced
+            // recent history with it, and the recorder deleted it on its second save.
+            assertRefusal(ImportRefusal.NOTHING_TO_RESTORE) {
+                store.importSamples(listOf(obs(now - 366 * day, 50)), ImportMode.REPLACE, backupRetentionDays = 30, now = now)
+            }
+            store.assertUnchanged(before, 30)
+            store.record(reading(now - 5 * 60_000L, 40))
+            store.record(reading(now, 39))
+            assertEquals(listOf(90, 91, 40, 39), store.observations().map { it.level })
+        }
+    }
+
+    @Test
+    fun replacedHistorySurvivesRealCollectorSaves() {
+        HistoryStore(context, dbName).use { store ->
+            store.seed(now - 20 * 60_000L to 90)
+            val incoming = listOf(obs(now - 3 * day, 70), obs(now - 2 * day, 60), obs(now - 1 * day, 50))
+            store.importSamples(incoming, ImportMode.REPLACE, backupRetentionDays = 7, now = now)
+            store.record(reading(now - 5 * 60_000L, 40))
+            store.record(reading(now, 39))
+            store.record(reading(now + 6 * 60_000L, 38))
+            assertEquals(incoming, store.observations().take(3))
+            assertEquals(listOf(70, 60, 50, 40, 39, 38), store.observations().map { it.level })
         }
     }
 
@@ -370,6 +392,153 @@ class HistoryImportTest {
             val sessions = Sessions.group(points)
             assertEquals(2, sessions.size)
             assertEquals(80, sessions[0].end.level)
+        }
+    }
+
+    // --- a merge never deletes stored rows ----------------------------------------------------------------------
+
+    /** Fills the table to [count] rows spaced [stepMs] apart, the newest [endAgoMs] before [now]. */
+    private fun HistoryStore.fill(count: Int, endAgoMs: Long, stepMs: Long, level: Int) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val statement = db.compileStatement("INSERT INTO samples(time,level,plugged,charging) VALUES (?, ?, 0, 0)")
+            for (i in 0 until count) {
+                statement.clearBindings()
+                statement.bindLong(1, now - endAgoMs - (count - 1 - i) * stepMs)
+                statement.bindLong(2, level.toLong())
+                statement.executeInsert()
+            }
+            statement.close()
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Test
+    fun mergeIntoAFullHistoryKeepsEveryStoredRowFromAVerifiedBackupAndFromAnUnverifiedCsv() {
+        val newer = obs(now - 3 * 60_000L, 99)
+        for (backupRetention in listOf<Int?>(30, null)) {
+            context.deleteDatabase(dbName)
+            HistoryStore(context, dbName).use { store ->
+                store.fill(HistoryStore.MAX_SAMPLES, 10 * 60_000L, 30_000L, 11)
+                val before = store.observations()
+                assertEquals(HistoryStore.MAX_SAMPLES, before.size)
+                val result = store.importSamples(listOf(newer), ImportMode.MERGE, backupRetention, now)
+                assertEquals("retention=$backupRetention", 0, result.stored)
+                assertEquals(1, result.overCap)
+                assertEquals(0, result.existingLost)
+                assertEquals(before, store.observations())
+            }
+        }
+    }
+
+    @Test
+    fun legacyCsvCutExactlyAfterARowMergesWithoutEvictingAnything() {
+        val cut = CsvExport.HEADER + "\n" + CsvExport.formatRow(obs(now - 3 * 60_000L, 99)) + "\n"
+        val parsed = HistoryBackup.read(StringReader(cut))
+        assertNull(parsed.retentionDays)
+        HistoryStore(context, dbName).use { store ->
+            store.fill(HistoryStore.MAX_SAMPLES, 10 * 60_000L, 30_000L, 11)
+            val before = store.observations()
+            val result = store.importSamples(parsed.samples, ImportMode.MERGE, parsed.retentionDays, now)
+            assertEquals(0, result.existingLost)
+            assertEquals(before, store.observations())
+        }
+    }
+
+    @Test
+    fun aClockRollbackInTheFileCannotEvictNewerLocalRowsAtTheCap() {
+        HistoryStore(context, dbName).use { store ->
+            store.fill(15_000, 10 * 60_000L, 30_000L, 11)
+            val local = store.observations()
+            val first = obs(now - 5 * 60_000L, 90)
+            val older = (0 until HistoryStore.MAX_SAMPLES - 1).map { obs(now - 20 * day + it * 1_000L, 22) }
+            val result = store.importSamples(listOf(first) + older, ImportMode.MERGE, 30, now)
+            assertEquals(5_000, result.stored)
+            val after = store.observations()
+            assertEquals(HistoryStore.MAX_SAMPLES, after.size)
+            assertEquals(local, after.filter { it.level == 11 })
+            assertEquals(older.takeLast(4_999), after.filter { it.level == 22 })
+            assertTrue(first in after)
+        }
+    }
+
+    // --- consent goes stale --------------------------------------------------------------------------------------
+
+    @Test
+    fun replaceConfirmedForOneRowIsRefusedWhenTheCollectorRecordedAnotherMeanwhile() {
+        val contents = BackupContents(1, HistoryStore.SCHEMA_VERSION, null, now, 30, listOf(obs(now - 2 * day, 55)))
+        HistoryStore(context, dbName).use { store ->
+            store.seed(now - 3 * day to 50)
+            val shown = HistoryBackup.preview(contents, store.observations(), store.retentionDays(), now).replace!!
+            assertEquals(1, shown.existingLost)
+            store.record(reading(now - 5 * 60_000L, 40)) // a second row appears while the dialog is open
+            val two = store.observations()
+            assertEquals(2, two.size)
+            assertRefusal(ImportRefusal.PLAN_CHANGED) {
+                store.importSamples(contents.samples, ImportMode.REPLACE, 30, now, expected = shown)
+            }
+            store.assertUnchanged(two, 30)
+            // With a fresh preview the user agrees to deleting both, and that commit goes through.
+            val fresh = HistoryBackup.preview(contents, store.observations(), store.retentionDays(), now).replace!!
+            assertEquals(2, fresh.existingLost)
+            store.importSamples(contents.samples, ImportMode.REPLACE, 30, now, expected = fresh)
+            assertEquals(listOf(55), store.observations().map { it.level })
+        }
+    }
+
+    @Test
+    fun mergePreviewedWithOneFreeSlotIsRefusedWhenTheCollectorTakesIt() {
+        val contents = BackupContents(1, HistoryStore.SCHEMA_VERSION, null, now, 30, listOf(obs(now - 3 * 60_000L, 99)))
+        HistoryStore(context, dbName).use { store ->
+            store.fill(HistoryStore.MAX_SAMPLES - 1, 10 * 60_000L, 30_000L, 11)
+            val shown = HistoryBackup.preview(contents, store.observations(), store.retentionDays(), now).merge
+            assertEquals(1, shown.stored)
+            store.record(reading(now - 5 * 60_000L, 40)) // the 20,000th row
+            val full = store.observations()
+            assertEquals(HistoryStore.MAX_SAMPLES, full.size)
+            assertRefusal(ImportRefusal.PLAN_CHANGED) {
+                store.importSamples(contents.samples, ImportMode.MERGE, 30, now, expected = shown)
+            }
+            store.assertUnchanged(full, 30)
+        }
+    }
+
+    // --- stored-equivalent values ---------------------------------------------------------------------------------
+
+    @Test
+    fun aNegativeZeroTemperatureImportsOnceNoMatterHowOftenTheFileIsMerged() {
+        val csv = CsvExport.HEADER + "\n" + "${now - day},80,false,false,,-0.0,true,0,,3900\n"
+        HistoryStore(context, dbName).use { store ->
+            val parsed = HistoryBackup.read(StringReader(csv))
+            repeat(3) { store.importSamples(parsed.samples, ImportMode.MERGE, parsed.retentionDays, now) }
+            assertEquals(1, store.observations().size)
+            // The same holds for a negative zero that reaches the store without passing through the parser.
+            val raw = obs(now - 2 * day, 70).copy(temperature = -0.0f)
+            repeat(2) { store.importSamples(listOf(raw), ImportMode.MERGE, 30, now) }
+            assertEquals(2, store.observations().size)
+            assertTrue(store.observations().none { it.temperature?.toRawBits() == Int.MIN_VALUE })
+        }
+    }
+
+    @Test
+    fun exportingAnEmptyHistoryIsRefusedAtWriteTimeEvenIfItWasNotEmptyWhenThePickerOpened() {
+        val store = HistoryStore(context, dbName)
+        val repository = BatteryRepository(context, store, ownsStore = true)
+        try {
+            store.seed(now - day to 50)
+            assertEquals(1, repository.backupContents("test", now).samples.size) // what the cached check saw
+            store.clear()
+            val out = StringWriter()
+            val e = assertThrows(BackupException::class.java) {
+                HistoryBackup.write(out, repository.backupContents("test", now))
+            }
+            assertEquals(BackupError.EMPTY, e.error)
+            assertEquals("", out.toString())
+        } finally {
+            repository.close()
         }
     }
 
