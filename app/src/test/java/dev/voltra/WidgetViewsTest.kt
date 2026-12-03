@@ -5,6 +5,7 @@ import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.res.Configuration
 import android.os.Bundle
+import android.os.Parcel
 import android.util.SizeF
 import android.view.LayoutInflater
 import android.view.View
@@ -14,7 +15,6 @@ import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.After
 import org.junit.Before
@@ -118,8 +118,10 @@ class WidgetViewsTest {
     }
 
     /**
-     * The picker shows one line, so no line can be sliced by the card edge at any size: the line is
-     * whole or ends in an ellipsis, and from 145 dp wide it holds the whole health estimate.
+     * The picker shows one line, so no line can be sliced by the card edge at any size, and the whole
+     * localized health estimate is visible at every size from 110 by 72 dp up, in both languages and
+     * themes. Only the time after the estimate may end in an ellipsis, and the text never shrinks
+     * below 9 dp (the picker is inflated on API 26 and later, where autosizing exists).
      */
     private fun assertPickerDetail(context: Context, root: View, detail: TextView, width: Int, message: String) {
         val layout = detail.layout
@@ -128,7 +130,8 @@ class WidgetViewsTest {
         val estimate = context.getString(R.string.widget_health_label, 94)
         assertTrue(message, detail.text.toString().startsWith(estimate))
         val shown = if (layout.getEllipsisCount(0) == 0) detail.text.length else layout.getEllipsisStart(0)
-        if (width >= 145) assertTrue("$message shows $shown characters", shown >= estimate.length)
+        assertTrue("$message (${width}dp wide) shows $shown of ${estimate.length} estimate characters", shown >= estimate.length)
+        assertTrue("$message text size ${detail.textSize} px", detail.textSize >= 9f)
     }
 
     private fun exact(size: Int) = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY)
@@ -178,7 +181,22 @@ class WidgetViewsTest {
         assertTrue(large, large.contains("Temp 31.4 °C") && large.contains("Health ~94%"))
         val compact = detailOf(requireNotNull(sized[SizeF(260f, 80f)]))
         assertFalse(compact, compact.contains("Temp") || compact.contains("Health"))
-        assertNotNull(BatteryWidget.viewsFor(context, reading(), options) { 94 })
+        // viewsFor must submit those views as one responsive RemoteViews. The minimum-height fallback
+        // is a single layout built for 80 dp, which parcels to far less than two full layouts. Which view
+        // a host selects at which size is checked on a hosted emulator (UiAuditScreenshotTest).
+        val responsive = parcelSize(BatteryWidget.viewsFor(context, reading(), options) { 94 })
+        val fallback = parcelSize(BatteryWidget.viewsFor(context, reading(), options(80)) { 94 })
+        assertTrue("responsive $responsive bytes, fallback $fallback bytes", responsive > fallback)
+    }
+
+    private fun parcelSize(views: RemoteViews): Int {
+        val parcel = Parcel.obtain()
+        try {
+            views.writeToParcel(parcel, 0)
+            return parcel.dataSize()
+        } finally {
+            parcel.recycle()
+        }
     }
 
     @Test

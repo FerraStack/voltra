@@ -2,6 +2,10 @@ package dev.voltra
 
 import android.accessibilityservice.AccessibilityService
 import android.app.UiAutomation
+import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetHostView
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -13,12 +17,16 @@ import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.SizeF
 import android.util.TypedValue
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.compose.runtime.MutableState
 import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.ViewModelProvider
@@ -155,15 +163,61 @@ class UiAuditScreenshotTest {
         val previousZone = TimeZone.getDefault()
         TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
         frames = File(target.filesDir, "ui-audit/$profile").apply { mkdirs() }
-        activity = runner.startActivitySync(
-            Intent(target, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        ) as MainActivity
+        // The failure is configured before the activity, and so its view model, exists: the refresh
+        // that the view model's constructor starts is the first read, and it is the one that fails.
+        val reads = AtomicInteger()
+        defaultSource = { BatteryRepository.getInstance(target).snapshot() }
+        VoltraViewModel.startupSource = {
+            reads.incrementAndGet()
+            throw IOException("Controlled first read failure")
+        }
+        try {
+            activity = runner.startActivitySync(
+                Intent(target, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            ) as MainActivity
+        } finally {
+            VoltraViewModel.startupSource = null
+        }
         try {
             val dark = args.getString("auditTheme") == "dark"
             val systemDark = args.getString("auditSystem") == "dark"
             val russian = args.getString("auditLocale") == "ru"
             attach()
-            applyFixture(fixtureState(dark, fixture()))
+            val fixtureSnapshot = fixture()
+            val gauge = activity.getString(R.string.cd_charge_gauge, "100%", activity.getString(R.string.state_on_battery))
+            val settingsNav = activity.getString(R.string.nav_settings)
+            val healthNav = activity.getString(R.string.nav_health)
+            val exportLabel = activity.getString(R.string.action_export_csv)
+            val clearLabel = activity.getString(R.string.action_clear_history)
+            val retry = activity.getString(R.string.action_retry)
+            val loadFailed = activity.getString(R.string.load_failed_message)
+
+            // The view model's own first read failed; nothing here clears or assigns the state. Then
+            // the real Retry button: once while the read still fails, and once after it succeeds.
+            await("The view model's first read did not fail") { states.value.loadFailed }
+            assertNull("A failed first read left a snapshot", states.value.snapshot)
+            assertTrue("The first read never ran", reads.get() >= 1)
+            captureAfter("p00-retry-failed", loadFailed)
+            val readsBeforeRetry = reads.get()
+            tapText(retry, exact = true)
+            await("The retry did not read again") { reads.get() > readsBeforeRetry && !states.value.isRefreshing }
+            assertTrue(
+                "A failed retry cleared the failure",
+                states.value.loadFailed && states.value.snapshot == null,
+            )
+            show(loadFailed)
+            onMain { model.snapshotSource = { fixtureSnapshot } }
+            tapText(retry, exact = true)
+            await("Retry did not recover from the failed read") {
+                states.value.snapshot != null && !states.value.loadFailed
+            }
+            assertSame("Retry did not install the repository snapshot", fixtureSnapshot, states.value.snapshot)
+            onMain { model.snapshotSource = defaultSource }
+            show(gauge, scroll = true, asDescription = true)
+            capture("p01-retry-recovered")
+
+            // Everything below runs on the fixture, with the activity's own refresh loop stopped.
+            applyFixture(fixtureState(dark, fixtureSnapshot))
             val config = activity.resources.configuration
             assertEquals(args.getString("auditLocale"), config.locales[0].language)
             assertEquals(args.getString("auditFont")!!.toFloat(), config.fontScale, 0.01f)
@@ -179,50 +233,6 @@ class UiAuditScreenshotTest {
                 "Window background does not follow the app theme",
                 windowBackground is ColorDrawable && windowBackground.color == scheme.background.toArgb(),
             )
-            val fixtureSnapshot = requireNotNull(states.value.snapshot)
-            val gauge = activity.getString(R.string.cd_charge_gauge, "100%", activity.getString(R.string.state_on_battery))
-            val settingsNav = activity.getString(R.string.nav_settings)
-            val healthNav = activity.getString(R.string.nav_health)
-            val exportLabel = activity.getString(R.string.action_export_csv)
-            val clearLabel = activity.getString(R.string.action_clear_history)
-
-            // A first read that fails, through the view model's own refresh, and then the real
-            // Retry button: once while the read still fails, and once after it succeeds.
-            val reads = AtomicInteger()
-            val retry = activity.getString(R.string.action_retry)
-            val loadFailed = activity.getString(R.string.load_failed_message)
-            onMain {
-                active.value = false
-                // Reads begun earlier (startup, resume) can no longer apply their results.
-                revision.incrementAndGet()
-                model.snapshotSource = {
-                    reads.incrementAndGet()
-                    throw IOException("Controlled first read failure")
-                }
-                states.value = states.value.copy(snapshot = null, loadFailed = false, isRefreshing = false)
-                model.refresh()
-            }
-            await("The failed first read was not reported") { states.value.loadFailed }
-            assertNull("A failed first read left a snapshot", states.value.snapshot)
-            assertEquals("The first read ran more than once", 1, reads.get())
-            captureAfter("p00-retry-failed", loadFailed)
-            tapText(retry, exact = true)
-            await("The retry did not read again") { reads.get() == 2 && !states.value.isRefreshing }
-            assertTrue(
-                "A failed retry cleared the failure",
-                states.value.loadFailed && states.value.snapshot == null,
-            )
-            show(loadFailed)
-            onMain { model.snapshotSource = { fixtureSnapshot } }
-            tapText(retry, exact = true)
-            await("Retry did not recover from the failed read") {
-                states.value.snapshot != null && !states.value.loadFailed
-            }
-            assertSame("Retry did not install the repository snapshot", fixtureSnapshot, states.value.snapshot)
-            onMain { model.snapshotSource = defaultSource }
-            show(gauge, scroll = true, asDescription = true)
-            capture("p01-retry-recovered")
-            applyFixture(fixtureState(dark, fixtureSnapshot))
 
             // Back from a tab returns to Overview and keeps the app open.
             tapNav(settingsNav)
@@ -340,24 +350,51 @@ class UiAuditScreenshotTest {
             findNow(estimateHint, exact = true)?.let { assertWhole(it, 11f, bold = false) }
             capture("p09-health-estimate-unavailable")
 
-            // Rotate the open activity: the view model survives, the tab and the scroll stay.
-            val firstSection = activity.getString(R.string.settings_group_battery).uppercase()
+            // Recreate the open activity at the same size: Compose restores the scroll as a pixel
+            // offset, so with an unchanged layout the section the user was reading must be exactly
+            // where it was. A reset to the top and any other offset, nonzero or not, both fail.
             applyFixture(fixtureState(dark, fixtureSnapshot))
             select(NavDestination.SETTINGS)
+            scrollToEdge(top = true)
+            val anchor = activity.getString(R.string.settings_group_history).uppercase()
+            val anchorBefore = bounds(show(anchor, scroll = true, exact = true)).top
+            assertTrue("Precondition: Settings is scrolled away from the top", scrolledFromTop())
+            capture("p10-anchor-before-recreate")
+            recreateActivity(fixtureSnapshot) { onMain { activity.recreate() } }
+            // Before any scroll: the same tab, the same anchor at the same place.
+            assertEquals(NavDestination.SETTINGS, states.value.selectedTab)
+            val anchorNode = findNow(anchor, exact = true) ?: error("Anchor '$anchor' is gone after recreation")
+            val anchorAfter = bounds(anchorNode).top
+            assertTrue(
+                "Settings scroll was not restored: anchor '$anchor' moved from $anchorBefore to $anchorAfter",
+                abs(anchorBefore - anchorAfter) <= 2,
+            )
+            capture("p11-anchor-after-recreate")
+
+            // Rotate the open activity: the view model survives, and so do the tab and a nonzero scroll.
+            // The layout changes size, so a pixel offset points at other content and no anchor is
+            // promised; what must not happen is a reset to the top or to another tab.
+            val firstSection = activity.getString(R.string.settings_group_battery).uppercase()
             scrollToEdge(top = false)
             show(clearLabel, scroll = true, exact = true)
             assertFalse("Precondition: the first section is scrolled out", isShown(firstSection, exact = true))
-            rotate(UiAutomation.ROTATION_FREEZE_90, Configuration.ORIENTATION_LANDSCAPE, fixtureSnapshot)
-            // Before any scroll after the rotation: still Settings, and not reset to the top.
+            recreateActivity(fixtureSnapshot) {
+                assertTrue("Could not rotate the display", automation.setRotation(UiAutomation.ROTATION_FREEZE_90))
+            }
+            awaitOrientation(Configuration.ORIENTATION_LANDSCAPE)
             assertEquals(NavDestination.SETTINGS, states.value.selectedTab)
+            assertTrue("Rotation to landscape reset Settings to the top", scrolledFromTop())
             assertFalse("Rotation to landscape reset Settings to the top", isShown(firstSection, exact = true))
-            capture("p10-rotated-landscape")
+            capture("p12-rotated-landscape")
             scrollToEdge(top = false)
             assertFalse("Precondition: the first section is scrolled out", isShown(firstSection, exact = true))
-            rotate(UiAutomation.ROTATION_FREEZE_0, Configuration.ORIENTATION_PORTRAIT, fixtureSnapshot)
+            recreateActivity(fixtureSnapshot) {
+                assertTrue("Could not rotate the display", automation.setRotation(UiAutomation.ROTATION_FREEZE_0))
+            }
+            awaitOrientation(Configuration.ORIENTATION_PORTRAIT)
             assertEquals(NavDestination.SETTINGS, states.value.selectedTab)
-            assertFalse("Rotation to portrait reset Settings to the top", isShown(firstSection, exact = true))
-            capture("p11-rotated-portrait")
+            assertTrue("Rotation to portrait reset Settings to the top", scrolledFromTop())
+            capture("p13-rotated-portrait")
 
             // The capacity chart needs two qualifying charges; its ticks sit on its grid lines.
             applyFixture(fixtureState(dark, fixture(charges = true)))
@@ -372,7 +409,7 @@ class UiAuditScreenshotTest {
             show(capacityChart, scroll = true, asDescription = true)
             for (tick in capacityTicks) show(tick, exact = true)
             assertTicksOnGrid(show(capacityChart, asDescription = true), capacityTicks)
-            capture("p12-health-capacity-chart")
+            capture("p14-health-capacity-chart")
         } finally {
             automation.setRotation(UiAutomation.ROTATION_FREEZE_0)
             onMain { activity.finish() }
@@ -380,25 +417,161 @@ class UiAuditScreenshotTest {
         }
     }
 
-    /** Rotates the open activity and waits for the new instance, which shares the same view model. */
-    private fun rotate(rotation: Int, orientation: Int, fixtureSnapshot: BatterySnapshot) {
+    /**
+     * The live widget in a real [AppWidgetHostView]. One instance reports two launcher configurations,
+     * 180x110 dp and 260x80 dp, through the host's own size API, and the views the provider submitted
+     * through the production [BatteryWidget.update] path are what the host selects from. The host view is
+     * resized between the two and the device is rotated; the 180x110 area must show the temperature and
+     * the health estimate, and the 260x80 area must show the compact line without them. Needs the bind
+     * permission that the CI script grants to the app. The light/dark theme is the system theme.
+     */
+    @Test
+    fun exerciseHostedWidget() {
+        val args = InstrumentationRegistry.getArguments()
+        val profile = args.getString("auditProfile")
+        assumeNotNull(profile)
+        assumeTrue(args.getString("auditHostedWidget") == "1")
+        require(profile!!.matches(Regex("[a-z0-9-]+")))
+        val target = runner.targetContext
+        val previousZone = TimeZone.getDefault()
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+        frames = File(target.filesDir, "ui-audit/$profile").apply { mkdirs() }
+        activity = runner.startActivitySync(
+            Intent(target, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as MainActivity
+        val dark = args.getString("auditTheme") == "dark"
+        val fixtureSnapshot = fixture()
+        val reading = fixtureSnapshot.reading
+        val manager = AppWidgetManager.getInstance(target)
+        val host = AppWidgetHost(target, HOST_ID)
+        val widgetId = host.allocateAppWidgetId()
+        var container: FrameLayout? = null
+        try {
+            installFixture(dark)
+            val provider = ComponentName(target, BatteryWidget::class.java)
+            assertTrue(
+                "The app may not bind its own widget (the script grants it with cmd appwidget grantbind)",
+                manager.bindAppWidgetIdIfAllowed(widgetId, provider),
+            )
+            host.startListening()
+            val hostView = host.createView(target, widgetId, requireNotNull(manager.getAppWidgetInfo(widgetId)))
+            val large = SizeF(180f, 110f)
+            val compact = SizeF(260f, 80f)
+            val density = activity.resources.displayMetrics.density
+            val frame = FrameLayout(target).apply {
+                setBackgroundColor(if (dark) 0xff101713.toInt() else 0xfff4f7f3.toInt())
+                addView(hostView, FrameLayout.LayoutParams(1, 1, Gravity.CENTER))
+            }
+            container = frame
+            fun resizeHost(size: SizeF) = onMain {
+                hostView.layoutParams = FrameLayout.LayoutParams(
+                    (size.width * density).toInt(), (size.height * density).toInt(), Gravity.CENTER,
+                )
+                hostView.requestLayout()
+            }
+            fun attachToActivity() = onMain {
+                (frame.parent as? ViewGroup)?.removeView(frame)
+                activity.addContentView(
+                    frame, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+                )
+            }
+            attachToActivity()
+            resizeHost(large)
+            // The host reports both configurations of the one instance, as a launcher does per orientation.
+            onMain { hostView.updateAppWidgetSize(Bundle(), listOf(large, compact)) }
+            val reported = manager.getAppWidgetOptions(widgetId)
+                .getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
+            assertEquals("The host sizes did not reach the widget options: $reported", 2, reported?.size)
+
+            val temperature = target.getString(
+                R.string.widget_temp_label, AppPreferences.temperatureUnit(target).format(target, requireNotNull(reading.temperature)),
+            )
+            val health = target.getString(R.string.widget_health_label, 94)
+            fun hostedDetail(): String? {
+                var text: String? = null
+                onMain { text = hostView.findViewById<TextView>(R.id.widget_detail)?.text?.toString() }
+                return text
+            }
+            // Each poll submits the fixture through the production path, so a refresh that the system
+            // started with the emulator's own reading cannot leave the host on other data.
+            fun awaitDetail(message: String, expectDetail: Boolean) = await(message, timeoutMs = 20_000L) {
+                BatteryWidget.update(target, reading) { 94 }
+                val text = hostedDetail()
+                text != null && (text.contains(temperature) && text.contains(health)) == expectDetail &&
+                    (expectDetail || !(text.contains(temperature) || text.contains(health)))
+            }
+
+            awaitDetail("The 180x110 dp area lost the temperature or the health estimate", expectDetail = true)
+            capture("h00-host-180x110")
+            resizeHost(compact)
+            awaitDetail("The 260x80 dp area did not switch to the compact line after the resize", expectDetail = false)
+            capture("h01-host-resized-260x80")
+
+            // Rotation: the new activity hosts the same view, still with both configurations reported.
+            recreateActivity(fixtureSnapshot) {
+                assertTrue("Could not rotate the display", automation.setRotation(UiAutomation.ROTATION_FREEZE_90))
+            }
+            awaitOrientation(Configuration.ORIENTATION_LANDSCAPE)
+            attachToActivity()
+            resizeHost(compact)
+            awaitDetail("The compact configuration lost its compact line after rotation", expectDetail = false)
+            resizeHost(large)
+            awaitDetail("The 180x110 dp area lost the temperature or the health estimate after rotation", expectDetail = true)
+            capture("h02-host-rotated-landscape")
+            recreateActivity(fixtureSnapshot) {
+                assertTrue("Could not rotate the display", automation.setRotation(UiAutomation.ROTATION_FREEZE_0))
+            }
+            awaitOrientation(Configuration.ORIENTATION_PORTRAIT)
+            attachToActivity()
+            resizeHost(large)
+            awaitDetail("The 180x110 dp area lost the temperature or the health estimate after rotating back", expectDetail = true)
+            resizeHost(compact)
+            awaitDetail("The 260x80 dp area did not switch to the compact line after rotating back", expectDetail = false)
+            capture("h03-host-rotated-back")
+        } finally {
+            automation.setRotation(UiAutomation.ROTATION_FREEZE_0)
+            runCatching { host.stopListening() }
+            runCatching { host.deleteAppWidgetId(widgetId) }
+            onMain {
+                (container?.parent as? ViewGroup)?.removeView(container)
+                activity.finish()
+            }
+            TimeZone.setDefault(previousZone)
+        }
+    }
+
+    /**
+     * Runs [trigger] (a rotation or a recreation) and waits for the new activity instance, which shares
+     * the same view model. The new instance restarts its own refresh loop on resume; it is stopped and
+     * the fixture readings restored under the tab the user was on, without touching the scroll position.
+     */
+    private fun recreateActivity(fixtureSnapshot: BatterySnapshot, trigger: () -> Unit) {
         val monitor = runner.addMonitor(MainActivity::class.java.name, null, false)
         try {
-            assertTrue("Could not rotate the display", automation.setRotation(rotation))
+            trigger()
             val next = monitor.waitForActivityWithTimeout(15_000L) as? MainActivity
-            assertNotNull("The activity was not recreated by the rotation", next)
+            assertNotNull("The activity was not recreated", next)
             activity = next!!
         } finally {
             runner.removeMonitor(monitor)
         }
         idle()
+        attach()
+        applyFixture(states.value.copy(snapshot = fixtureSnapshot, loadFailed = false))
+    }
+
+    private fun awaitOrientation(orientation: Int) =
         await("The rotated activity is not in the requested orientation") {
             activity.resources.configuration.orientation == orientation
         }
-        // The new activity restarts its own refresh loop on resume; stop it and restore the fixture
-        // readings under the tab the user was on, without touching the scroll position.
-        attach()
-        applyFixture(states.value.copy(snapshot = fixtureSnapshot, loadFailed = false))
+
+    /**
+     * True when the scroll area can scroll back up, which is when its offset is not zero. Compose
+     * offers the backward action only then.
+     */
+    private fun scrolledFromTop(): Boolean {
+        val area = nodes().filter { it.isScrollable }.maxByOrNull { bounds(it).height() } ?: error("No scroll area")
+        return area.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD }
     }
 
     private fun scrollViewport(): Rect? =
@@ -853,5 +1026,6 @@ class UiAuditScreenshotTest {
 
     private companion object {
         const val NOW = 1_800_000_000_000L
+        const val HOST_ID = 0x564F
     }
 }

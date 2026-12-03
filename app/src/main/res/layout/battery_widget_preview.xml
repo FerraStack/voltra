@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/widget_root"
     style="@style/Widget.Voltra.BatteryCard">
 
@@ -13,10 +14,17 @@
         android:text="@string/widget_preview_level" />
 
     <!-- The picker cannot choose a line count from the widget size, and a taller or shorter card
-         would slice a partly fitting second or third line. One line is whole at every size from
-         110 by 72 dp up: the estimate comes first, and only the time after it may be ellipsized. -->
+         would slice a partly fitting second or third line, so this is one line. The estimate comes
+         first and the text shrinks from 12 dp towards 9 dp until the whole estimate fits, so the
+         narrowest card (110 dp, 86 dp of text in Russian) shows "~94%" whole and only the time after
+         it may end in an ellipsis. Before API 26 there is no autosizing and the line stays at 12 dp. -->
     <TextView
         android:id="@+id/widget_detail"
         style="@style/Widget.Voltra.Detail"
-        android:text="@string/widget_preview_detail" />
+        android:autoSizeMaxTextSize="12dp"
+        android:autoSizeMinTextSize="9dp"
+        android:autoSizeStepGranularity="0.5dp"
+        android:autoSizeTextType="uniform"
+        android:text="@string/widget_preview_detail"
+        tools:targetApi="26" />
 </LinearLayout>

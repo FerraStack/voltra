@@ -2,31 +2,17 @@
 # Run only on a disposable hosted runner, after the debug and test APKs have been built.
 set -euo pipefail
 
-image="system-images;android-34;google_apis;x86_64"
-sdkmanager --install emulator "$image"
-test -c /dev/kvm
-sudo chown "$(id -u):$(id -g)" /dev/kvm
-echo no | avdmanager create avd -n voltra-ui-audit -k "$image" --device pixel_6
-
 port=5556
 device="emulator-$port"
 export ANDROID_SERIAL="$device"
+avd_name=voltra-ui-audit
 
-# Everything below this directory is uploaded by the workflow even when this script fails.
+# Everything below this directory is uploaded by the workflow even when this script fails, so it
+# exists before any setup step that can fail, and the exit handler below is installed with it.
 output="$RUNNER_TEMP/voltra-ui-audit"
 mkdir -p "$output"
 emulator_log="$output/emulator.log"
 : >"$emulator_log"
-
-# The Gradle daemon of the build step is no longer needed and holds memory the emulator wants.
-./gradlew --stop >/dev/null 2>&1 || true
-
-adb start-server
-# Reserve this serial for the emulator owned by this job.
-if adb devices | cut -f1 | grep -Fxq "$device"; then
-    echo "The audit emulator serial is already in use" >&2
-    exit 1
-fi
 
 emulator_pid=
 stop_emulator() {
@@ -44,23 +30,56 @@ on_exit() {
         tail -80 "$emulator_log" || true
         echo "::endgroup::"
         timeout 30 adb -s "$device" logcat -d -t 3000 >"$output/logcat.txt" 2>&1 || true
+        {
+            echo "AVD home: ${ANDROID_AVD_HOME:-unset}"
+            ls -la "${ANDROID_AVD_HOME:-/nonexistent}" 2>&1 || true
+        } >"$output/avd.txt"
     fi
     stop_emulator
 }
 trap on_exit EXIT
 
+# One AVD directory, named here and read by both the tool that creates the AVD and the emulator that
+# starts it. Without this the two can resolve different user directories and the emulator then reports
+# an unknown AVD name.
+avd_home="$RUNNER_TEMP/avd"
+mkdir -p "$avd_home"
+export ANDROID_AVD_HOME="$avd_home"
+
+image="system-images;android-34;google_apis;x86_64"
+sdkmanager --install emulator "$image"
+test -c /dev/kvm
+sudo chown "$(id -u):$(id -g)" /dev/kvm
+echo no | avdmanager create avd --force -n "$avd_name" -k "$image" --device pixel_6
+
+# Prove the AVD is where the emulator will look before spending a boot budget on it.
+test -f "$avd_home/$avd_name.ini" || { echo "avdmanager did not write $avd_name.ini into the pinned directory" >&2; exit 1; }
+test -d "$avd_home/$avd_name.avd" || { echo "avdmanager did not create $avd_name.avd in the pinned directory" >&2; exit 1; }
+"$ANDROID_HOME/emulator/emulator" -list-avds | tee -a "$emulator_log" | grep -Fxq "$avd_name" ||
+    { echo "The emulator does not list $avd_name" >&2; exit 1; }
+
+# The Gradle daemon of the build step is no longer needed and holds memory the emulator wants.
+./gradlew --stop >/dev/null 2>&1 || true
+
+adb start-server
+# Reserve this serial for the emulator owned by this job.
+if adb devices | cut -f1 | grep -Fxq "$device"; then
+    echo "The audit emulator serial is already in use" >&2
+    exit 1
+fi
+
 start_emulator() {
     echo "--- emulator start, attempt $1 ($(date -u +%H:%M:%S))" >>"$emulator_log"
-    "$ANDROID_HOME/emulator/emulator" -avd voltra-ui-audit -port "$port" -no-window -gpu swiftshader_indirect \
+    "$ANDROID_HOME/emulator/emulator" -avd "$avd_name" -port "$port" -no-window -gpu swiftshader_indirect \
         -no-audio -no-boot-anim -no-snapshot -camera-front none -camera-back none >>"$emulator_log" 2>&1 &
     emulator_pid=$!
 }
 
-# A cold boot without a snapshot can take several minutes on a hosted runner. Wait for adb to see
-# the device and for the system to finish booting under one deadline, and report why on failure.
+# A cold boot without a snapshot can take several minutes on a hosted runner. One deadline covers
+# every attempt, so a stalled emulator costs at most this budget, not one budget per attempt.
+boot_deadline=$((SECONDS + 600))
 wait_for_boot() {
-    local deadline=$((SECONDS + 420))
-    while ((SECONDS < deadline)); do
+    while ((SECONDS < boot_deadline)); do
         if ! kill -0 "$emulator_pid" 2>/dev/null; then
             echo "The emulator process exited before the system booted" >&2
             return 1
@@ -71,7 +90,7 @@ wait_for_boot() {
         fi
         sleep 3
     done
-    echo "The emulator did not finish booting within 420 seconds" >&2
+    echo "The emulator did not finish booting within the 600 second budget" >&2
     return 1
 }
 
@@ -83,6 +102,7 @@ for attempt in 1 2 3; do
         break
     fi
     stop_emulator
+    if ((SECONDS >= boot_deadline)); then break; fi
     adb kill-server || true
     adb start-server
 done
@@ -100,6 +120,8 @@ adb shell wm user-rotation lock 0
 adb shell wm density 160
 adb install -g app/build/outputs/apk/debug/app-debug.apk
 adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+# Lets the app bind its own widget to a host in the widget host check below.
+adb shell cmd appwidget grantbind --package dev.voltra --user 0
 
 for viewport in 360x800 540x900 720x960 800x360; do
     adb shell wm size "$viewport"
@@ -145,13 +167,39 @@ for language in en ru; do
         name="paths-${language}-app-${app_theme}-system-${system_theme}-${scale/./}"
         log="$output/$name.log"
         echo "::group::$name"
-        timeout 240 adb shell am instrument -w -e class dev.voltra.UiAuditScreenshotTest#exerciseChangedPaths \
+        timeout 300 adb shell am instrument -w -e class dev.voltra.UiAuditScreenshotTest#exerciseChangedPaths \
             -e auditPaths 1 -e auditProfile "$name" -e auditLocale "$language" -e auditTheme "$app_theme" \
             -e auditSystem "$system_theme" -e auditFont "$scale" -e auditWidth 360 \
             dev.voltra.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
         adb exec-out run-as dev.voltra tar -C files -cf - "ui-audit/$name" | tar -xf - -C "$output"
         grep -Fq 'OK (1 test)' "$log"
-        test "$(find "$output/ui-audit/$name" -name '*.png' | wc -l)" -eq 13
+        test "$(find "$output/ui-audit/$name" -name '*.png' | wc -l)" -eq 15
         echo "::endgroup::"
+    done
+done
+
+# A widget bound to a real host view: one instance with a 180x110 dp and a 260x80 dp configuration, resized
+# and rotated, in both themes and languages at normal and large font.
+for language in en ru; do
+    adb shell cmd locale set-app-locales dev.voltra --user 0 --locales "$language"
+    for theme in light dark; do
+        night=no
+        if [[ $theme == dark ]]; then night=yes; fi
+        adb shell cmd uimode night "$night"
+        for scale in 1.0 2.0; do
+            adb shell settings put system font_scale "$scale"
+            adb shell wm user-rotation lock 0
+            name="host-${language}-${theme}-${scale/./}"
+            log="$output/$name.log"
+            echo "::group::$name"
+            timeout 240 adb shell am instrument -w -e class dev.voltra.UiAuditScreenshotTest#exerciseHostedWidget \
+                -e auditHostedWidget 1 -e auditProfile "$name" -e auditLocale "$language" -e auditTheme "$theme" \
+                -e auditFont "$scale" -e auditWidth 360 \
+                dev.voltra.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
+            adb exec-out run-as dev.voltra tar -C files -cf - "ui-audit/$name" | tar -xf - -C "$output"
+            grep -Fq 'OK (1 test)' "$log"
+            test "$(find "$output/ui-audit/$name" -name '*.png' | wc -l)" -eq 4
+            echo "::endgroup::"
+        done
     done
 done

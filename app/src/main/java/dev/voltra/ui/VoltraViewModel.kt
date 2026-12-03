@@ -80,7 +80,7 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
      * or stale read deterministically; each refresh captures the value current when it starts.
      */
     @Volatile
-    internal var snapshotSource: () -> BatterySnapshot = { repository.snapshot() }
+    internal var snapshotSource: () -> BatterySnapshot = startupSource ?: { repository.snapshot() }
 
     private val _uiState = MutableStateFlow(loadInitialState())
     val uiState: StateFlow<VoltraUiState> = _uiState.asStateFlow()
@@ -444,5 +444,15 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
                 app.getString(if (succeeded) R.string.msg_export_success else R.string.msg_export_failed),
             )
         }
+    }
+
+    internal companion object {
+        /**
+         * Instrumentation sets this before the activity creates its view model, so the refresh that
+         * the constructor starts reads from it (for example a read that fails) instead of the
+         * repository. Null in production.
+         */
+        @Volatile
+        var startupSource: (() -> BatterySnapshot)? = null
     }
 }
