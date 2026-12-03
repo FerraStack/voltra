@@ -1,10 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from branding/icon/ic_launcher_monochrome.svg by branding/icon/tools/build.sh; edit the SVG, not this file. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M58.5,27L38,57.5h13.5L48.5,81L70,49.5H56.5L58.5,27z" />
+        android:pathData="M35.3,71.7 A25,25 0 1 1 72.7,71.7"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="9.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M58,42 L45,56 L53,56 L50,66 L63,51 L55,51 Z"
+        android:fillColor="#FF000000"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="3.5"
+        android:strokeLineJoin="round" />
 </vector>
