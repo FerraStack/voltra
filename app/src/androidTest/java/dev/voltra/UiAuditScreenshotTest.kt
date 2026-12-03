@@ -765,10 +765,30 @@ class UiAuditScreenshotTest {
                     node.children.forEach { walk(it) }
                 }
                 roots.forEach { walk(it.semanticsOwner.unmergedRootSemanticsNode) }
+                roots.firstOrNull()?.view?.getLocationOnScreen(composeOrigin)
                 block(all)
             }
         }
         return requireNotNull(outcome) { "The main thread did not run the read" }.getOrThrow()
+    }
+
+    /** Where the Compose root's top left corner is on the screen, set by every [readSemantics]. */
+    private val composeOrigin = IntArray(2)
+
+    /**
+     * Waits until the page has stopped moving: its scroll offset, read from the scroll container, is the
+     * same on three reads 50 ms apart. A fling that is still running would otherwise move a text
+     * between the moment the accessibility tree is read and the moment it is judged.
+     */
+    private fun settleScroll() {
+        var last = -1
+        var stable = 0
+        val deadline = SystemClock.uptimeMillis() + 3_000L
+        while (stable < 3 && SystemClock.uptimeMillis() < deadline) {
+            val now = runCatching { scrollRead().value }.getOrDefault(-2)
+            if (now == last) stable++ else { stable = 0; last = now }
+            SystemClock.sleep(50L)
+        }
     }
 
     private data class ScrollRead(val value: Int, val max: Int)
@@ -828,6 +848,8 @@ class UiAuditScreenshotTest {
         val bounds: RectF,
         val laidOut: LaidOut,
         val widthPx: Int,
+        /** The largest vertical scroll container in screen pixels, read in the same pass as the boxes. */
+        val area: RectF?,
     ) {
         fun glyphs(): RectF = RectF(
             glyphBoxes.minOf { it.left }, glyphBoxes.minOf { it.top },
@@ -842,15 +864,28 @@ class UiAuditScreenshotTest {
         val results = ArrayList<TextLayoutResult>()
         node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(results)
         val layout = results.firstOrNull() ?: return@readSemantics null
-        val origin = node.positionOnScreen
+        // Root coordinates plus the root's place on the screen: every box comes from this one pass.
+        val position = node.positionInRoot
+        val left = position.x + composeOrigin[0]
+        val top = position.y + composeOrigin[1]
         val glyphs = text.indices.filter { !text[it].isWhitespace() }.map { i ->
             val box = layout.getBoundingBox(i)
-            RectF(origin.x + box.left, origin.y + box.top, origin.x + box.right, origin.y + box.bottom)
+            RectF(left + box.left, top + box.top, left + box.right, top + box.bottom)
         }
+        val container = all
+            .filter { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null }
+            .maxByOrNull { it.size.height }
         val last = layout.lineCount - 1
         ComposeText(
             glyphBoxes = glyphs,
-            bounds = RectF(origin.x, origin.y, origin.x + node.size.width, origin.y + node.size.height),
+            bounds = RectF(left, top, left + node.size.width, top + node.size.height),
+            area = container?.let {
+                val origin = it.positionInRoot
+                RectF(
+                    origin.x + composeOrigin[0], origin.y + composeOrigin[1],
+                    origin.x + composeOrigin[0] + it.size.width, origin.y + composeOrigin[1] + it.size.height,
+                )
+            },
             laidOut = LaidOut(
                 length = text.length,
                 lines = layout.lineCount,
@@ -887,10 +922,10 @@ class UiAuditScreenshotTest {
         val shown = requireNotNull(composeText(hint)) { "$state: no single Text holds the hint '$hint'" }
         val laid = shown.laidOut
         assertNull("$state: the hint is not drawn whole (${laid.lines} lines, ${shown.widthPx} px wide)", laid.shortfall())
-        val viewport = requireNotNull(scrollViewport())
+        val area = shown.area ?: RectF(requireNotNull(scrollViewport()))
         assertTrue(
-            "$state: the hint is cut by the scroll area ${viewport.flattenToString()}",
-            shown.glyphBoxes.all { RectF(viewport).contains(it) },
+            "$state: the hint is cut by the scroll area ${area.toShortString()}: glyphs ${shown.glyphs().toShortString()}",
+            shown.glyphBoxes.all { area.contains(it) },
         )
         if (needsMoreThanTwoLines) {
             assertTrue("$state: the hint takes ${laid.lines} lines at ${shown.widthPx} px, so the old cap of two would not cut it", laid.lines > 2)
@@ -1220,6 +1255,7 @@ class UiAuditScreenshotTest {
         var diagnosis = "no visible node holds the text"
         repeat(if (scroll) 25 else 5) {
             idle()
+            settleScroll()
             val all = nodes()
             val viewport = all.filter { it.isScrollable }
                 .map(::bounds).maxByOrNull { it.height() }?.takeIf { it.height() >= 80 }
@@ -1254,8 +1290,17 @@ class UiAuditScreenshotTest {
         }
         val own = if (asDescription) null else composeText(text)
         if (own != null) {
-            val outside = own.glyphBoxes.count { !RectF(viewport).contains(it) }
-            return if (outside == 0) null else "$outside of ${own.glyphBoxes.size} characters lie outside ${viewport.flattenToString()}"
+            // The area and the boxes come from one pass over the Compose semantics.
+            val area = own.area ?: RectF(viewport)
+            val outside = own.glyphBoxes.count { !area.contains(it) }
+            return if (outside == 0) {
+                null
+            } else {
+                "$outside of ${own.glyphBoxes.size} characters lie outside the scroll area ${area.toShortString()}: " +
+                    "glyphs ${own.glyphs().toShortString()}, text node ${own.bounds.toShortString()}, " +
+                    "accessibility node ${box.flattenToString()}, accessibility area ${viewport.flattenToString()}, " +
+                    "scroll ${runCatching { scrollRead() }.getOrNull()}, compose origin ${composeOrigin.toList()}"
+            }
         }
         return if (textInside(node, viewport, text)) null else "characters of the node ${box.flattenToString()} lie outside ${viewport.flattenToString()}"
     }
