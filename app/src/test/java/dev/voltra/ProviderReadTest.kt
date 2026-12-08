@@ -209,6 +209,9 @@ class ProviderReadTest {
     }
 
     private class HeldStream(private val hold: CountDownLatch, val readEntered: CountDownLatch, val closeEntered: CountDownLatch) : InputStream() {
+        /** Closes that reached this stream. */
+        val closes = AtomicInteger()
+
         override fun read(): Int {
             readEntered.countDown()
             hold.await()
@@ -216,6 +219,7 @@ class ProviderReadTest {
         }
 
         override fun close() {
+            closes.incrementAndGet()
             closeEntered.countDown()
             hold.await()
         }
@@ -232,13 +236,17 @@ class ProviderReadTest {
         val secondRead = CountDownLatch(1)
         val secondClose = CountDownLatch(1)
 
+        /** The one stream this provider handed out (the second open); null before that. */
+        @Volatile
+        var stream: HeldStream? = null
+
         fun open(): InputStream? {
             if (opens.incrementAndGet() == 1) {
                 firstInOpen.countDown()
                 hold.await()
                 return null
             }
-            return HeldStream(hold, secondRead, secondClose)
+            return HeldStream(hold, secondRead, secondClose).also { stream = it }
         }
     }
 
@@ -318,9 +326,10 @@ class ProviderReadTest {
         assertEquals("the refused file is never opened", 0, opens.get())
         assertEquals(4, operations.running)
 
-        // A provider that does have its own stuck reads is still told so: its own limit is reached first.
+        // A has two stuck reads of its own, but "pick another location" would not help while the total is used up, so a
+        // retry from A is told the same as C: the total is what is reported.
         val own = assertThrows(BackupException::class.java) { readOnce("com.example.a", operations, opens) }
-        assertEquals(BackupError.PROVIDER_BUSY, own.error)
+        assertEquals(BackupError.READERS_BUSY, own.error)
         assertEquals(0, opens.get())
 
         // A lets go: two slots return (B's two reads remain), and the same healthy file now opens and reads.
@@ -384,10 +393,15 @@ class ProviderReadTest {
         assertEquals(ProviderRead.Admission.ADMITTED, operations.tryStartWorker("a"))
         assertEquals(ProviderRead.Admission.PROVIDER_FULL, operations.tryStartWorker("a"))
         assertEquals(ProviderRead.Admission.ADMITTED, operations.tryStartWorker("b"))
-        // Both limits are reached for "a"; its own is the one that is named. "c" has none, only the total is.
-        assertEquals(ProviderRead.Admission.PROVIDER_FULL, operations.tryStartWorker("a"))
+        // Both limits are reached for "a"; the total is the one that is named, because no other location would be
+        // admitted either. "c" has no reads of its own and is told the same.
+        assertEquals(ProviderRead.Admission.TOTAL_FULL, operations.tryStartWorker("a"))
         assertEquals(ProviderRead.Admission.TOTAL_FULL, operations.tryStartWorker("c"))
         assertEquals(3, operations.running)
+        // With room in the total again, "a" is told about its own limit.
+        operations.finishWorker("b")
+        assertEquals(ProviderRead.Admission.PROVIDER_FULL, operations.tryStartWorker("a"))
+        assertEquals(ProviderRead.Admission.ADMITTED, operations.tryStartWorker("b"))
         repeat(2) { operations.finishWorker("a") }
         operations.finishWorker("b")
         assertEquals(0, operations.running)
@@ -440,6 +454,102 @@ class ProviderReadTest {
         val stream = StallingStream(backupBytes().copyOf(40))
         abandonAfter("provider", ProviderRead.Operations(2), stream.blocked) { stream }
         await(stream.closed, "the abandoned stream to be closed")
+    }
+
+    /** Serves [data]; counts the closes that reach it, and with [hold] stays inside the first one until released. */
+    private class CountingStream(data: ByteArray, private val hold: CountDownLatch? = null) : InputStream() {
+        private val bytes = data.inputStream()
+        val closes = AtomicInteger()
+        val closeEntered = CountDownLatch(1)
+
+        override fun read(): Int = bytes.read()
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int = bytes.read(buffer, offset, length)
+
+        override fun close() {
+            closes.incrementAndGet()
+            closeEntered.countDown()
+            hold?.await()
+        }
+    }
+
+    /**
+     * Reads [stream] with [parse] while its close blocks: the close has to show in the slots' count while it is inside
+     * the provider, and the stream has to be closed exactly once whoever else would close it afterwards.
+     */
+    private fun <T : Any> closeIsCountedAndHappensOnce(stream: CountingStream, hold: CountDownLatch, parse: (InputStream) -> T) =
+        runBlocking {
+            val operations = ProviderRead.Operations(2)
+            val read = async(Dispatchers.Default) {
+                ProviderRead.read("provider", timeoutMs = 3_600_000L, operations = operations, open = { stream }, parse = parse)
+            }
+            await(stream.closeEntered, "the close to reach the provider")
+            assertEquals("the close inside the provider is counted", 1, operations.closing("provider"))
+            hold.countDown()
+            withTimeout(20_000) { read.await() }
+            awaitSlots(operations, 0, 0, "the read and its close to end")
+            assertEquals("closes that reached the stream", 1, stream.closes.get())
+        }
+
+    @Test
+    fun theCloseMadeByTheParserIsCountedAndTheWorkerDoesNotCloseAgain() {
+        val hold = CountDownLatch(1).releasedAtTheEnd()
+        closeIsCountedAndHappensOnce(CountingStream(backupBytes(), hold), hold, ::parse)
+    }
+
+    @Test
+    fun theCloseMadeByTheWorkerIsCountedWhenTheParserLeavesTheStreamOpen() {
+        val hold = CountDownLatch(1).releasedAtTheEnd()
+        closeIsCountedAndHappensOnce(CountingStream(backupBytes(), hold), hold) { it.read() }
+    }
+
+    @Test
+    fun anAbandonedReadClosesItsStreamOnceAlthoughThreePlacesWouldCloseIt() {
+        // The give-up closes the stream, the parser closes it when its read fails, and the worker closes it last.
+        val closes = AtomicInteger()
+        val closed = CountDownLatch(1).releasedAtTheEnd()
+        val blocked = CountDownLatch(1)
+        val stream = object : InputStream() {
+            override fun read(): Int {
+                blocked.countDown()
+                closed.await()
+                throw IOException("closed")
+            }
+
+            override fun close() {
+                closes.incrementAndGet()
+                closed.countDown()
+            }
+        }
+        val operations = ProviderRead.Operations(2)
+        abandonAfter("provider", operations, blocked) { stream }
+        awaitSlots(operations, 0, 0, "the abandoned read and its close to end")
+        assertEquals("closes that reached the stream", 1, closes.get())
+    }
+
+    @Test
+    fun afterRecoveryEveryStreamWasClosedExactlyOnce() {
+        val operations = ProviderRead.Operations(2, 4)
+        val a = StuckProvider()
+        val b = StuckProvider()
+        abandonTwoOperations(a, operations, "com.example.a")
+        abandonTwoOperations(b, operations, "com.example.b")
+        assertEquals("one blocked close per provider", 2, operations.closing)
+
+        a.hold.countDown()
+        b.hold.countDown()
+        awaitSlots(operations, 0, 0, "both providers to let go")
+        assertEquals(1, a.stream!!.closes.get())
+        assertEquals(1, b.stream!!.closes.get())
+
+        val healthy = CountingStream(backupBytes())
+        val contents = runBlocking {
+            ProviderRead.read("com.example.a", timeoutMs = 3_600_000L, operations = operations, open = { healthy }, parse = ::parse)
+        }
+        assertEquals(1, contents.samples.size)
+        awaitSlots(operations, 0, 0, "the healthy read to return its slot")
+        assertEquals(1, healthy.closes.get())
+        assertEquals(0, operations.closing)
     }
 
     @Test

@@ -54,8 +54,9 @@ import java.util.concurrent.atomic.AtomicInteger
  * would have), and every test ends by checking that no way out of the dialog reached it. The dialog window is also
  * checked to be touch-modal (not `FLAG_NOT_TOUCH_MODAL`), which is the window flag that makes the system keep every
  * touch outside the dialog away from the window behind it; a control test shows the target does react once the dialog
- * is gone, so "zero clicks" means something. (A hardware keyboard's Tab traversal cannot be driven here: a Robolectric
- * dialog window is never given window focus.)
+ * is gone, so "zero clicks" means something. A hardware keyboard's Tab traversal cannot be driven here (a Robolectric
+ * dialog window is never given window focus), and these events are handed to the dialog window directly; the system's
+ * own touch and keys at the screen behind are checked on an emulator by `ImportDialogModalityTest`.
  *
  * Runs in every test run (no screenshots needed). The window is the phone size, which is where the dialogs are used.
  */

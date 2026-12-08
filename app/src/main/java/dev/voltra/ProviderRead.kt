@@ -2,6 +2,7 @@ package dev.voltra
 
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.FilterInputStream
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -22,10 +23,13 @@ import kotlin.coroutines.resumeWithException
  *    [Operations] until it really ends. Slots are counted per provider ([key]) and in total, so a provider that
  *    stalls cannot accumulate more than [MAX_OUTSTANDING] workers (and as many closers), and several of them cannot
  *    exceed [MAX_TOTAL_OUTSTANDING] of either. A read that finds no free slot is refused at once and never reported as
- *    the new file timing out: [BackupError.PROVIDER_BUSY] when that provider's own slots are used up (pick a file from
- *    another location), [BackupError.READERS_BUSY] when the total is used up by other providers (no location can be
- *    opened until a stuck read ends). Files from a provider whose slots are free still read normally while another
- *    provider is stuck, as long as the total has room. A late result is discarded.
+ *    the new file timing out: [BackupError.READERS_BUSY] when the total is used up (no location can be opened until a
+ *    stuck read ends, so this is said first, also to a provider that is at its own limit), [BackupError.PROVIDER_BUSY]
+ *    when the total has room but that provider's own slots are used up (pick a file from another location). Files from a
+ *    provider whose slots are free still read normally while another provider is stuck, as long as the total has room.
+ *    A late result is discarded.
+ *  - the parser, the worker and the give-up may each close the stream. All of them go through one close
+ *    ([ProviderStream]): only the first reaches the provider, and it is counted while it is inside it.
  * Nothing here touches the history database.
  */
 object ProviderRead {
@@ -76,15 +80,20 @@ object ProviderRead {
 
             fun tryStart(key: String, max: Int, maxTotal: Int): Admission {
                 val own = perKey[key] ?: 0
+                // The total first: while it is used up, no other location would be admitted either.
                 return when {
-                    own >= max -> Admission.PROVIDER_FULL
                     total >= maxTotal -> Admission.TOTAL_FULL
+                    own >= max -> Admission.PROVIDER_FULL
                     else -> {
-                        perKey[key] = own + 1
-                        total++
+                        start(key)
                         Admission.ADMITTED
                     }
                 }
+            }
+
+            fun start(key: String) {
+                perKey[key] = (perKey[key] ?: 0) + 1
+                total++
             }
 
             fun finish(key: String) {
@@ -106,7 +115,7 @@ object ProviderRead {
         /** Reads of [key]'s provider that are still inside provider code. */
         fun running(key: String): Int = synchronized(lock) { workers.perKey[key] ?: 0 }
 
-        /** Closes that are still inside provider code. */
+        /** Closes that are still inside provider code, on whichever thread, or about to enter it on a closer thread. */
         val closing: Int get() = synchronized(lock) { closers.total }
 
         /** Closes of [key]'s provider that are still inside provider code. */
@@ -121,6 +130,12 @@ object ProviderRead {
 
         internal fun tryStartCloser(key: String): Boolean =
             synchronized(lock) { closers.tryStart(key, max, maxTotal) } == Admission.ADMITTED
+
+        /**
+         * Counts a close that the reading thread makes itself. It is never refused (the stream has to be closed), and
+         * that thread's read slot already bounds it. Ends with [finishCloser].
+         */
+        internal fun countClose(key: String) = synchronized(lock) { closers.start(key) }
 
         internal fun finishCloser(key: String) = synchronized(lock) {
             closers.finish(key)
@@ -172,12 +187,13 @@ object ProviderRead {
             val result = withTimeoutOrNull(timeoutMs) {
                 suspendCancellableCoroutine<T> { continuation ->
                     val abandoned = AtomicBoolean(false)
-                    val opened = AtomicReference<InputStream?>()
+                    val opened = AtomicReference<ProviderStream?>()
                     val cancellation = Cancellation()
                     val worker = Thread({
                         try {
-                            val stream = open(cancellation)
+                            val source = open(cancellation)
                                 ?: throw BackupException(BackupError.UNREADABLE, 0, "Could not open the file")
+                            val stream = ProviderStream(source, operations, key)
                             opened.set(stream)
                             // The caller may have given up while open() was blocked; then nobody wants this stream.
                             if (abandoned.get()) return@Thread
@@ -186,7 +202,7 @@ object ProviderRead {
                         } catch (e: Throwable) {
                             if (continuation.isActive) continuation.resumeWithException(e)
                         } finally {
-                            opened.get()?.let { closeQuietly(it) }
+                            opened.get()?.let { closeQuietly(it::close) }
                             operations.finishWorker(key)
                         }
                     }, "voltra-import-read")
@@ -198,7 +214,7 @@ object ProviderRead {
                         if (stream != null && operations.tryStartCloser(key)) {
                             Thread({
                                 try {
-                                    closeQuietly(stream)
+                                    closeQuietly { stream.closeCounted() }
                                 } finally {
                                     operations.finishCloser(key)
                                 }
@@ -216,10 +232,37 @@ object ProviderRead {
         }
     }
 
-    private fun closeQuietly(stream: InputStream) {
+    private fun closeQuietly(close: () -> Unit) {
         try {
-            stream.close()
+            close()
         } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * The only way a provider's stream is closed: the parser gets this stream, and the worker and the give-up close it
+     * too. The first close reaches the provider and the later ones return at once.
+     */
+    private class ProviderStream(
+        source: InputStream,
+        private val operations: Operations,
+        private val key: String,
+    ) : FilterInputStream(source) {
+        private val closed = AtomicBoolean(false)
+
+        override fun close() = closeSource(counted = false)
+
+        /** For a closer thread, which holds a counted slot already ([Operations.tryStartCloser]). */
+        fun closeCounted() = closeSource(counted = true)
+
+        private fun closeSource(counted: Boolean) {
+            if (!closed.compareAndSet(false, true)) return
+            if (!counted) operations.countClose(key)
+            try {
+                super.close()
+            } finally {
+                if (!counted) operations.finishCloser(key)
+            }
         }
     }
 }

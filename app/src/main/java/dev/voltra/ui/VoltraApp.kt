@@ -123,6 +123,22 @@ internal fun VoltraNavigationBar(selected: NavDestination, onSelect: (NavDestina
     }
 }
 
+/**
+ * A page with the snackbar below it, not over it: while a message shows, the page ends above it, so the message never
+ * hides what the page says. Shared with the tests that render the app's own chrome.
+ */
+@Composable
+internal fun PageAboveSnackbar(
+    hostState: SnackbarHostState,
+    modifier: Modifier = Modifier,
+    page: @Composable (Modifier) -> Unit,
+) {
+    Column(modifier = modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        page(Modifier.weight(1f))
+        SnackbarHost(hostState)
+    }
+}
+
 @Composable
 fun VoltraApp(
     viewModel: VoltraViewModel,
@@ -465,7 +481,6 @@ fun VoltraApp(
         if (useRail) {
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
-                snackbarHost = { SnackbarHost(snackbarHostState) },
                 contentWindowInsets = WindowInsets.safeDrawing.only(
                     WindowInsetsSides.Top + WindowInsetsSides.Bottom + WindowInsetsSides.End,
                 ),
@@ -496,27 +511,30 @@ fun VoltraApp(
                             )
                         }
                     }
-                    body(
-                        Modifier
+                    PageAboveSnackbar(
+                        hostState = snackbarHostState,
+                        modifier = Modifier
                             .weight(1f)
                             .padding(innerPadding)
                             .consumeWindowInsets(innerPadding),
+                        page = body,
                     )
                 }
             }
         } else {
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
-                snackbarHost = { SnackbarHost(snackbarHostState) },
                 contentWindowInsets = WindowInsets.safeDrawing,
                 bottomBar = {
                     VoltraNavigationBar(selected = state.selectedTab, onSelect = viewModel::selectTab)
                 },
             ) { innerPadding ->
-                body(
-                    Modifier
+                PageAboveSnackbar(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
                         .padding(innerPadding)
                         .consumeWindowInsets(innerPadding),
+                    page = body,
                 )
             }
         }
