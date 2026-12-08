@@ -4,14 +4,26 @@ import android.app.Application
 import android.app.NotificationManager
 import android.content.Context
 import android.net.Uri
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.voltra.AppPreferences
 import dev.voltra.BackgroundSampling
 import dev.voltra.BatteryRepository
+import dev.voltra.BackupContents
+import dev.voltra.BackupError
+import dev.voltra.BackupException
 import dev.voltra.BatterySnapshot
+import dev.voltra.BuildConfig
 import dev.voltra.ChargeAlert
 import dev.voltra.CsvExport
+import dev.voltra.HistoryBackup
+import dev.voltra.ImportException
+import dev.voltra.ImportPreview
+import dev.voltra.ImportRefusal
+import dev.voltra.ProviderRead
 import dev.voltra.LowBatteryAlert
 import dev.voltra.MonitorService
 import dev.voltra.R
@@ -19,7 +31,9 @@ import dev.voltra.TemperatureAlert
 import dev.voltra.TemperatureUnit
 import dev.voltra.ThemeMode
 import dev.voltra.ui.components.ChartMetric
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -29,6 +43,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.Writer
 import java.util.concurrent.atomic.AtomicInteger
 
 enum class NavDestination {
@@ -68,12 +83,31 @@ data class VoltraUiState(
     val setupDismissed: Boolean = false,
     val confirmClearDialog: Boolean = false,
     val pendingRetentionDays: Int? = null,
-)
+    val importBusy: Boolean = false,
+    /** A picked file is being read and checked. This does not touch the history, so it never blocks sampling. */
+    val importReading: Boolean = false,
+    val importPreview: ImportPreview? = null,
+) {
+    /** True while a history-changing operation runs; sampling snapshots and other history edits wait. Reading a file is not one. */
+    val historyBusy: Boolean get() = retentionBusy || importBusy
+}
 
-class VoltraViewModel(application: Application) : AndroidViewModel(application) {
+class VoltraViewModel internal constructor(
+    application: Application,
+    private val repository: BatteryRepository,
+    /** The clock of the import flow (summary and commit); a test fixes it. */
+    private val clock: () -> Long,
+) : AndroidViewModel(application) {
+    constructor(application: Application) : this(application, BatteryRepository.getInstance(application), System::currentTimeMillis)
+
     private val app: Application = application
-    private val repository: BatteryRepository = BatteryRepository.getInstance(app)
     private val snapshotRevision = AtomicInteger(0)
+
+    /** The validated backup the user is looking at in the import dialog; large, so kept out of UI state. */
+    private var pendingImport: BackupContents? = null
+
+    /** The running read of a picked file, so the user can abandon a provider that never answers. */
+    private var importReadJob: Job? = null
 
     /**
      * Where [refresh] reads a snapshot from. Instrumentation replaces it to drive a failing, delayed
@@ -197,10 +231,14 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun refresh(userInitiated: Boolean = false) = refreshFrom(snapshotSource, userInitiated)
+    /** With [record] false the refresh only reads: it saves no reading (the recovery after an import, see [confirmImport]). */
+    fun refresh(userInitiated: Boolean = false, record: Boolean = true) {
+        val source: () -> BatterySnapshot = if (record) snapshotSource else ({ repository.snapshot(record = false) })
+        refreshFrom(source, userInitiated)
+    }
 
     private fun refreshFrom(read: () -> BatterySnapshot, userInitiated: Boolean) {
-        if (_uiState.value.retentionBusy) return
+        if (_uiState.value.historyBusy) return
         val revision = snapshotRevision.get()
         if (userInitiated) {
             _uiState.update { it.copy(isRefreshing = true) }
@@ -208,7 +246,7 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { read() } }
             result.onSuccess { snapshot ->
-                if (revision == snapshotRevision.get() && !_uiState.value.retentionBusy) {
+                if (revision == snapshotRevision.get() && !_uiState.value.historyBusy) {
                     _uiState.update { state ->
                         val adjustedDays = if (state.chartDays > snapshot.retentionDays) {
                             7.coerceAtMost(snapshot.retentionDays)
@@ -446,6 +484,144 @@ class VoltraViewModel(application: Application) : AndroidViewModel(application) 
             _snackbarMessages.tryEmit(
                 app.getString(if (succeeded) R.string.msg_export_success else R.string.msg_export_failed),
             )
+        }
+    }
+
+    fun exportBackup(uri: Uri) {
+        writeDocument(uri, R.string.msg_backup_saved) { writer ->
+            HistoryBackup.write(writer, repository.backupContents(BuildConfig.VERSION_NAME))
+        }
+    }
+
+    fun exportSessionsCsv(uri: Uri) {
+        writeDocument(uri, R.string.msg_sessions_exported) { writer ->
+            CsvExport.writeSessions(writer, repository.sessions())
+        }
+    }
+
+    private fun writeDocument(uri: Uri, successMessage: Int, write: (Writer) -> Unit) {
+        viewModelScope.launch {
+            val failure = withContext(Dispatchers.IO) {
+                runCatching {
+                    val stream = app.contentResolver.openOutputStream(uri) ?: error("Unable to open output stream")
+                    stream.bufferedWriter().use(write)
+                }.onFailure {
+                    // Do not leave a half-written (or empty) file behind.
+                    runCatching { DocumentsContract.deleteDocument(app.contentResolver, uri) }
+                }.exceptionOrNull()
+            }
+            // The history can be cleared between the picker opening and the write; that is reported as empty.
+            val message = when {
+                failure == null -> successMessage
+                (failure as? BackupException)?.error == BackupError.EMPTY -> R.string.msg_export_empty
+                else -> R.string.msg_export_failed
+            }
+            _snackbarMessages.tryEmit(app.getString(message))
+        }
+    }
+
+    /**
+     * Reads and validates the picked file without touching the history database, then asks the user what to do. The
+     * read is bounded and cancellable ([ProviderRead]) and is not a history operation: sampling and the other
+     * history controls keep working while a slow or stalled provider is read.
+     */
+    fun onImportFilePicked(uri: Uri) {
+        if (_uiState.value.historyBusy || _uiState.value.importReading) return
+        _uiState.update { it.copy(importReading = true) }
+        importReadJob = viewModelScope.launch {
+            try {
+                val contents = ProviderRead.read(
+                    // Reads are counted per provider, so one stuck provider does not block files from another.
+                    key = uri.authority ?: uri.scheme ?: "unknown",
+                    // A give-up (cancel or timeout) reaches the provider through this signal only while it is still
+                    // opening the file; after that Android no longer forwards it. A provider that stalls later is
+                    // handled by closing the stream and by ProviderRead's bound on stuck readers.
+                    open = { cancellation ->
+                        val signal = CancellationSignal()
+                        cancellation.onCancel { signal.cancel() }
+                        app.contentResolver.openFileDescriptor(uri, "r", signal)
+                            ?.let { ParcelFileDescriptor.AutoCloseInputStream(it) }
+                    },
+                    parse = { stream -> HistoryBackup.readAndClose(stream.bufferedReader()) },
+                )
+                val preview = withContext(Dispatchers.IO) { repository.previewImport(contents, clock()) }
+                pendingImport = contents
+                _uiState.update { it.copy(importReading = false, importPreview = preview) }
+            } catch (e: CancellationException) {
+                _snackbarMessages.tryEmit(app.getString(R.string.msg_import_cancelled))
+                throw e
+            } catch (e: Exception) {
+                pendingImport = null
+                _snackbarMessages.tryEmit(importRefusedText(app, e))
+            } finally {
+                _uiState.update { it.copy(importReading = false) }
+            }
+        }
+    }
+
+    /** Gives up on a file that is still being read; the history was never touched. */
+    fun cancelImportRead() {
+        importReadJob?.cancel()
+    }
+
+    fun dismissImport() {
+        pendingImport = null
+        _uiState.update { it.copy(importPreview = null) }
+    }
+
+    fun confirmImport() {
+        val contents = pendingImport ?: return
+        val shown = _uiState.value.importPreview?.merge ?: return
+        if (_uiState.value.importBusy) return
+        pendingImport = null
+        _uiState.update { it.copy(importPreview = null, importBusy = true) }
+        snapshotRevision.incrementAndGet()
+        viewModelScope.launch {
+            val imported = withContext(Dispatchers.IO) {
+                runCatching { repository.importHistory(contents, expected = shown, now = clock()) }
+            }
+            val result = imported.getOrNull()
+            if (result == null) {
+                snapshotRevision.incrementAndGet()
+                val refusal = (imported.exceptionOrNull() as? ImportException)?.reason
+                if (refusal == ImportRefusal.PLAN_CHANGED) {
+                    // History, retention or time moved while the dialog was open: show the new numbers and ask again.
+                    val fresh = withContext(Dispatchers.IO) { runCatching { repository.previewImport(contents, clock()) }.getOrNull() }
+                    pendingImport = if (fresh != null) contents else null
+                    _uiState.update { it.copy(importBusy = false, importPreview = fresh) }
+                } else {
+                    _uiState.update { it.copy(importBusy = false) }
+                }
+                _snackbarMessages.tryEmit(
+                    app.getString(
+                        when (refusal) {
+                            ImportRefusal.PLAN_CHANGED -> R.string.msg_import_changed
+                            null -> R.string.msg_import_failed
+                        },
+                    ),
+                )
+                return@launch
+            }
+            // Read-only: a reading recorded here, at whatever time the confirmation happened, could move the history
+            // away from the date range the summary promised (a merge confirmed just after midnight).
+            val snapshot = withContext(Dispatchers.IO) { runCatching { repository.snapshot(record = false) }.getOrNull() }
+            snapshotRevision.incrementAndGet()
+            _uiState.update { state ->
+                state.copy(
+                    snapshot = snapshot ?: state.snapshot,
+                    chartDays = if (snapshot != null && state.chartDays > snapshot.retentionDays) {
+                        7.coerceAtMost(snapshot.retentionDays)
+                    } else {
+                        state.chartDays
+                    },
+                    visibleSessions = 20,
+                    importBusy = false,
+                )
+            }
+            _snackbarMessages.tryEmit(importSummaryText(app, result))
+            // If that read failed, try again, still read-only: an ordinary refresh would record a reading at the time
+            // of this confirmation and could move the history away from the dates the summary promised.
+            if (snapshot == null) refresh(record = false)
         }
     }
 

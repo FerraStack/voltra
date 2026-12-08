@@ -4,6 +4,23 @@ All notable changes to Voltra are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Local history backup and import for moving to a new phone without any cloud service: Settings → History & Data → Export backup / Import backup, through the Android file picker (no storage permission, no network; the pickers ask the system for on-device locations only, `EXTRA_LOCAL_ONLY`). The versioned plain-text format (`voltra-backup-YYYY-MM-DD.voltra`, with sample count and SHA-256 trailer) is documented in `docs/BACKUP_FORMAT.md`.
+- Import is a merge, and only a merge: it validates the whole file (format, schema version, row ranges, truncation, checksum) before the history database is touched, shows the date range and the exact outcome (added, already present, skipped), and then adds what the file brings. It never deletes a stored sample. A restore is not always identical to the backup, even on a new phone with an empty history: an import keeps at most 19,999 samples, so one of a full 20,000-row backup is left out, and samples older than the retention limit at the time of the import are skipped (as are samples dated after it). Samples are matched by their complete row, so distinct readings in the same millisecond are never merged away; when the history is full the file's oldest samples are skipped; the stored order is kept so clock-rollback sessions stay split; `-0.0` and `0.0` temperatures are the same value.
+- The import runs in a single SQLite transaction that re-plans against the live data and refuses a stale summary, so any failure leaves existing history and retention untouched. The consent is bound to SHA-256 digests of the exact rows added, every count shown and the dates the summary promises the history will cover (to the day). Backups from a newer Voltra (even with changed columns) are refused with a clear message.
+- Retention is judged at exactly the boundary the recorder prunes by: a row from the file dated before the import time minus the retention days is skipped and counted in the preview, a row dated at or after it is kept. There is no exemption for old archives and no extra margin.
+- An import fills at most 19,999 of the 20,000 history slots, so the recorder's next save never evicts a stored sample, and the recorder compares readings and measures its clock-jump guard against the last row the device recorded itself (history database versions 7 to 10, backup format unchanged), so an imported sample can neither hide a real battery transition nor cause pruning of older local history.
+- Readings of different phones never form one session: a backup names the source of each reading (an optional `source_runs` header line that other readers ignore), so a history that already holds another phone's readings keeps the two phones apart after it is exported and merged on a third phone; a file without it (an older backup, or the 1.0.0 sample CSV, which cannot carry it) is read as one phone's readings. Capacity and health estimates, including the widget's, come only from the rows this device recorded, and the refresh after an import does not save a reading, so the history shown covers the dates the summary promised.
+- Reading a picked file is bounded (20 s) and cancellable from Settings, does not wait for a provider to close a file after its verified trailer, and does not block background sampling or other history controls while it runs. A busy reader reports whether this provider or all providers are stuck.
+- Sessions CSV export (`voltra-sessions-YYYY-MM-DD.csv`) for spreadsheets; the 1.0.0 sample CSV can also be imported (it has no integrity data, so a last row without a line ending is refused as cut short).
+- Backups the app itself writes always read back: the reader accepts every value the recorder can persist, and the writer refuses to export a sample the reader could not restore.
+- Settings: the theme and retention chips wrap instead of scrolling sideways (a long Russian label was cut off), and an import in progress shows a status line.
+
+### Not included
+- Password-based backup encryption is deferred; backups are plain text.
+
 ## [1.0.0] - 2026-11-21
 
 ### Added

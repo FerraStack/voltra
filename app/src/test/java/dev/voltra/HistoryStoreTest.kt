@@ -138,8 +138,8 @@ class HistoryStoreTest {
     }
 
     @Test
-    fun upgradesFromSchemaV1ThroughV5ToV6() {
-        // V1 -> V6
+    fun upgradesFromSchemaV1ThroughV5ToTheCurrentVersion() {
+        // V1 -> current
         val path = context.getDatabasePath(dbName)
         path.parentFile?.mkdirs()
         SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
@@ -152,11 +152,11 @@ class HistoryStoreTest {
             assertEquals(42, point.level)
             assertEquals(1_200_000, point.counter)
             assertNull(point.screenOn)
-            assertEquals(6, store.readableDatabase.version)
+            assertEquals(HistoryStore.DB_VERSION, store.readableDatabase.version)
             assertEquals(30, store.retentionDays())
         }
 
-        // V4 -> V6
+        // V4 -> current
         context.deleteDatabase(dbName)
         SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
             db.execSQL("CREATE TABLE samples (id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, level INTEGER NOT NULL, plugged INTEGER NOT NULL, charging INTEGER NOT NULL, counter INTEGER, temperature REAL, screen_on INTEGER, plug_type INTEGER)")
@@ -169,10 +169,10 @@ class HistoryStoreTest {
             assertEquals(2, point.plugType)
             assertNull(point.currentMicroamps)
             assertNull(point.voltageMv)
-            assertEquals(6, store.readableDatabase.version)
+            assertEquals(HistoryStore.DB_VERSION, store.readableDatabase.version)
         }
 
-        // V5 -> V6
+        // V5 -> current
         context.deleteDatabase(dbName)
         SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
             db.execSQL("CREATE TABLE samples (id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, level INTEGER NOT NULL, plugged INTEGER NOT NULL, charging INTEGER NOT NULL, counter INTEGER, temperature REAL, screen_on INTEGER, plug_type INTEGER, current_ua INTEGER, voltage_mv INTEGER)")
@@ -185,7 +185,7 @@ class HistoryStoreTest {
             assertEquals(1_500_000, point.currentMicroamps)
             assertEquals(4100, point.voltageMv)
             assertEquals(30, store.retentionDays())
-            assertEquals(6, store.readableDatabase.version)
+            assertEquals(HistoryStore.DB_VERSION, store.readableDatabase.version)
         }
     }
 }
