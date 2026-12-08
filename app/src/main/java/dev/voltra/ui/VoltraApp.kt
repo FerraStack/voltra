@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
@@ -133,10 +132,10 @@ fun VoltraApp(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     // One scroll state per tab so switching tabs does not throw the reader back to the top.
-    val overviewScroll = rememberScrollState()
-    val historyScroll = rememberScrollState()
-    val healthScroll = rememberScrollState()
-    val settingsScroll = rememberScrollState()
+    val overviewScroll = rememberRestoredScrollState()
+    val historyScroll = rememberRestoredScrollState()
+    val healthScroll = rememberRestoredScrollState()
+    val settingsScroll = rememberRestoredScrollState()
 
     // Settings, History and Health are reached from Overview, so Back returns there before leaving the app.
     BackHandler(enabled = state.snapshot != null && state.selectedTab != NavDestination.OVERVIEW) {
@@ -377,12 +376,14 @@ fun VoltraApp(
                     }
                 }
 
-                Box(Modifier.weight(1f).fillMaxWidth()) {
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                    val pageHeight = maxHeight
                     when (state.selectedTab) {
                         NavDestination.OVERVIEW -> OverviewScreen(
                             state = state,
                             snapshot = currentSnapshot,
                             metricColumns = metricColumns,
+                            pageHeight = pageHeight,
                             onRefresh = { viewModel.refresh(userInitiated = true) },
                             onOpenSettings = { viewModel.selectTab(NavDestination.SETTINGS) },
                             onDismissSetup = viewModel::dismissSetupCard,

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -30,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.voltra.BatterySnapshot
@@ -38,6 +40,7 @@ import dev.voltra.Sessions
 import dev.voltra.ui.Formatters
 import dev.voltra.ui.VoltraUiState
 import dev.voltra.ui.components.ChargeGauge
+import dev.voltra.ui.components.ChargeRingSize
 import dev.voltra.ui.components.MetricCard
 import dev.voltra.ui.components.MetricGrid
 import dev.voltra.ui.components.MetricItem
@@ -59,6 +62,7 @@ fun OverviewScreen(
     onDismissSetup: () -> Unit,
     modifier: Modifier = Modifier,
     scrollState: ScrollState = rememberScrollState(),
+    pageHeight: Dp = Dp.Infinity,
 ) {
     val context = LocalContext.current
     val extended = LocalVoltraColors.current
@@ -162,6 +166,9 @@ fun OverviewScreen(
                     ChargeGauge(
                         level = reading.level,
                         stateDescription = if (reading.plugged) "$stateLabel, $sourceLabel" else stateLabel,
+                        // On a page shorter than the gauge (landscape, large font) it gives up its margin around
+                        // the ring so that it can still be seen whole; the ring itself keeps its size.
+                        modifier = Modifier.heightIn(max = pageHeight.coerceAtLeast(ChargeRingSize)),
                     )
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

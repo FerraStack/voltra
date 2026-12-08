@@ -333,6 +333,10 @@ class UiAuditScreenshotTest {
                 "Export and clear buttons differ in height: ${bounds(exportButton).height()} vs ${bounds(clearButton).height()}",
                 abs(bounds(exportButton).height() - bounds(clearButton).height()) <= 1,
             )
+            for (label in listOf(
+                R.string.action_export_backup, R.string.action_import_backup, R.string.action_export_csv,
+                R.string.action_export_sessions_csv, R.string.action_clear_history,
+            )) assertNoWordSplit(activity.getString(label))
             capture("p05-settings-export-clear")
 
             // Section headings are whole, in both lines of the History and Health tabs.
@@ -398,8 +402,7 @@ class UiAuditScreenshotTest {
             val readBefore = scrollRead()
             val offsetBefore = readBefore.value
             assertTrue("Precondition: Settings is scrolled away from the top ($offsetBefore px)", offsetBefore > 0)
-            // Away from the bottom too: hosted runs saw a page that was left at its very end come back 67 px
-            // short (1396 -> 1329 with the same range, 1468 -> 1401 in another profile); that is noted in the audit.
+            // Away from the bottom too: the end of the page has its own check (p16, p17).
             assertTrue("Precondition: Settings is not at its end: $readBefore", readBefore.max - offsetBefore >= 150)
             capture("p10-anchor-before-recreate")
             recreateActivity(fixtureSnapshot) { onMain { activity.recreate() } }
@@ -478,6 +481,27 @@ class UiAuditScreenshotTest {
             for (tick in capacityTicks) show(tick, scroll = true, exact = true)
             assertTicksOnGrid(show(capacityChart, asDescription = true), capacityTicks)
             capture("p15-health-capacity-chart")
+
+            // Recreate the activity with Settings left at its very end. The first layout of the new activity has no
+            // window insets yet, so its scroll range is shorter by their height and the saved offset is cut to it;
+            // the offset must be back once the insets are in.
+            applyFixture(fixtureState(dark, fixtureSnapshot))
+            select(NavDestination.SETTINGS)
+            scrollToEdge(top = false)
+            val endBefore = scrollRead()
+            assertTrue("Precondition: Settings is at its end: $endBefore", endBefore.value == endBefore.max && endBefore.max > 0)
+            capture("p16-end-before-recreate")
+            recreateActivity(fixtureSnapshot) { onMain { activity.recreate() } }
+            assertEquals(NavDestination.SETTINGS, states.value.selectedTab)
+            awaitPageLaidOut()
+            settleScroll()
+            val endAfter = scrollRead()
+            File(frames, "p17-end-offsets.txt").writeText("before $endBefore\nafter $endAfter\n")
+            capture("p17-end-after-recreate")
+            assertTrue(
+                "Settings was not restored to its end: $endBefore -> $endAfter",
+                restoresOffset(endBefore.value, endAfter.value) && endAfter.value == endAfter.max,
+            )
         } finally {
             release.countDown()
             automation.setRotation(UiAutomation.ROTATION_FREEZE_0)
@@ -902,6 +926,20 @@ class UiAuditScreenshotTest {
         )
     }
 
+    /** Every line of the Text [text] ends after a space or a hyphen, or at the end of the text. */
+    private fun assertNoWordSplit(text: String) {
+        val ends = readSemantics { all ->
+            val node = all.single { it.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text == text }
+            val results = ArrayList<TextLayoutResult>()
+            node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(results)
+            val layout = results.single()
+            (0 until layout.lineCount - 1).map { layout.getLineEnd(it) }
+        }
+        for (end in ends) {
+            assertTrue("'$text' is split inside a word at $end", text[end - 1].isWhitespace() || text[end - 1] == '-')
+        }
+    }
+
     /** The same text in the old two-line layout (maxLines 2, ellipsis at the end), or without that cap. */
     private fun staticLaidOut(text: String, paint: TextPaint, width: Int, maxLines: Int): LaidOut {
         val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
@@ -986,8 +1024,6 @@ class UiAuditScreenshotTest {
         val target: RectF,
         /** The largest vertical scroll container, or null on a screen that does not scroll. */
         val area: RectF?,
-        /** True when no Text holds the anchor and a content description does: a graphic, not words. */
-        val byDescription: Boolean,
     )
 
     /**
@@ -1013,7 +1049,6 @@ class UiAuditScreenshotTest {
             .maxByOrNull { it.size.height }
         Located(
             target = target,
-            byDescription = node !== byText,
             area = container?.let {
                 val origin = it.positionInRoot
                 RectF(
@@ -1277,25 +1312,23 @@ class UiAuditScreenshotTest {
     }
 
     /**
-     * A threshold slider as the accessibility tree exports it: a name node (the content description,
-     * a plain View) and, over the same bounds, the SeekBar that carries the value as its state
-     * description and takes the set-progress action. Compose exports the two as separate nodes and the
-     * SeekBar has no name of its own, so the name is asserted on the first, the value and the action
-     * on the second. Whether TalkBack reads the two together is not verified here.
+     * A threshold slider as the accessibility tree exports it: one SeekBar that carries the name (its content
+     * description), the value (its state description), the range and the set-progress action. No second node repeats
+     * the name over it.
      */
     private fun checkSlider(name: String, labelId: Int, before: String, progress: Float, after: String) {
         val label = activity.getString(labelId)
-        val named = show(label, scroll = true, asDescription = true)
-        assertEquals(label, named.contentDescription.toString())
-        /** The SeekBar over the name node, from one fresh read of the tree; null while either is missing. */
-        fun seekBar(): AccessibilityNodeInfo? {
-            val all = nodes().filter { it.isVisibleToUser }
-            val over = all.firstOrNull { it.contentDescription?.toString() == label }?.let(::bounds) ?: return null
-            return all.firstOrNull { it.className == "android.widget.SeekBar" && Rect.intersects(bounds(it), over) }
-        }
-        val slider = requireNotNull(seekBar()) { "No SeekBar over the slider '$label'" }
-        assertEquals("State of the SeekBar over '$label'", before, slider.stateDescription?.toString())
-        assertNotNull("The SeekBar over '$label' has no range", slider.rangeInfo)
+        show(label, scroll = true, asDescription = true)
+        /** The one visible node with the slider's name, from one fresh read of the tree; null while it is missing. */
+        fun seekBar(): AccessibilityNodeInfo? =
+            nodes().filter { it.isVisibleToUser && it.contentDescription?.toString() == label }.singleOrNull()
+        val named = nodes().filter { it.isVisibleToUser && it.contentDescription?.toString() == label }
+        assertEquals("Nodes named '$label': ${named.map { it.className }}", 1, named.size)
+        val slider = named.single()
+        assertEquals("android.widget.SeekBar", slider.className.toString())
+        assertEquals("Nodes under the slider '$label'", 0, slider.childCount)
+        assertEquals("State of the SeekBar '$label'", before, slider.stateDescription?.toString())
+        assertNotNull("The SeekBar '$label' has no range", slider.rangeInfo)
         capture(name)
         // The action is posted to the main thread and answers at once. One action is sent and the value
         // the slider's own semantics report is awaited; the accessibility tree is not asked for it, because
@@ -1359,23 +1392,8 @@ class UiAuditScreenshotTest {
             val spot = locate(text, asDescription, exact)
             if (spot != null) {
                 val area = spot.area
-                // A graphic that is taller than the scroll area (the gauge on a 360 dp tall landscape window
-                // at 200% font) cannot be whole; it is shown when it covers the whole area, centred, and
-                // that is reported. A Text is never given this: its words must be whole.
-                val tallGraphic = spot.byDescription && area != null && spot.target.height() > area.height()
-                val coversArea = tallGraphic && area != null &&
-                    spot.target.top <= area.top + 1f && spot.target.bottom >= area.bottom - 1f
-                if (area == null || coversArea || (spot.target.top >= area.top && spot.target.bottom <= area.bottom)) {
-                    if (coversArea) {
-                        trace("note: '$text' is ${spot.target.height()} px tall in a scroll area of ${area?.height()} px, so it is shown covering it")
-                    }
-                    // The tree clips a node to the scroll area, so a taller graphic is looked for as its visible part.
-                    val visible = if (coversArea && area != null) {
-                        RectF(spot.target.left, maxOf(spot.target.top, area.top), spot.target.right, minOf(spot.target.bottom, area.bottom))
-                    } else {
-                        spot.target
-                    }
-                    val node = awaitAccessibilityNode(text, asDescription, exact, visible)
+                if (area == null || (spot.target.top >= area.top && spot.target.bottom <= area.bottom)) {
+                    val node = awaitAccessibilityNode(text, asDescription, exact, spot.target)
                     if (node != null) {
                         slow("show '$text' (attempt ${attempt + 1})", started)
                         return node
