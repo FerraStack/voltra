@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-08
+
 ### Added
 - Local history backup and import for moving to a new phone without any cloud service: Settings → History & Data → Export backup / Import backup, through the Android file picker (no storage permission, no network; the pickers ask the system for on-device locations only, `EXTRA_LOCAL_ONLY`). The versioned plain-text format (`voltra-backup-YYYY-MM-DD.voltra`, with sample count and SHA-256 trailer) is documented in `docs/BACKUP_FORMAT.md`.
 - Import is a merge, and only a merge: it validates the whole file (format, schema version, row ranges, truncation, checksum) before the history database is touched, shows the date range and the exact outcome (added, already present, skipped), and then adds what the file brings. It never deletes a stored sample. A restore is not always identical to the backup, even on a new phone with an empty history: an import keeps at most 19,999 samples, so one of a full 20,000-row backup is left out, and samples older than the retention limit at the time of the import are skipped (as are samples dated after it). Samples are matched by their complete row, so distinct readings in the same millisecond are never merged away; when the history is full the file's oldest samples are skipped; the stored order is kept so clock-rollback sessions stay split; `-0.0` and `0.0` temperatures are the same value.
@@ -17,6 +19,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Sessions CSV export (`voltra-sessions-YYYY-MM-DD.csv`) for spreadsheets; the 1.0.0 sample CSV can also be imported (it has no integrity data, so a last row without a line ending is refused as cut short).
 - Backups the app itself writes always read back: the reader accepts every value the recorder can persist, and the writer refuses to export a sample the reader could not restore.
 - Settings: the theme and retention chips wrap instead of scrolling sideways (a long Russian label was cut off), and an import in progress shows a status line.
+
+### Changed
+- New Ember Glow launcher icon (a charge ring with a bolt), including the themed monochrome variant.
+- System Back on Health, History or Settings returns to Overview instead of leaving the app, and each tab keeps its scroll position.
+- A failed first battery reading shows an error with Retry instead of an endless spinner.
+- In Settings, a whole switch row is tappable, and sliders and section headings are named for screen readers.
+- The widget labels the health figure as an estimate ("Health ~94%").
+
+### Fixed
+- The home-screen widget no longer clips the battery level and details at small sizes, its picker preview shows the health estimate in full, and on Android 12+ a larger widget keeps temperature and health.
+- Literal `%%` no longer appears in explanatory texts.
+- Text cut off or pushed out of place with long Russian labels or large font sizes, chart labels off their grid lines, and an unavailable level shown as `−1%`.
+- Low contrast of dark-theme borders and chips and of the light-theme temperature readout, and several English and Russian wording errors.
 
 ### Not included
 - Password-based backup encryption is deferred; backups are plain text.
