@@ -487,7 +487,13 @@ class UiAuditScreenshotTest {
             // the offset must be back once the insets are in.
             applyFixture(fixtureState(dark, fixtureSnapshot))
             select(NavDestination.SETTINGS)
-            scrollToEdge(top = false)
+            // The tab is drawn a moment after it is selected; a scroll sent before that moves the page being left.
+            val lastButton = activity.getString(R.string.action_clear_history)
+            await("Settings was not drawn") { composeText(lastButton) != null }
+            await("Settings did not reach its end") {
+                scrollToEdge(top = false)
+                scrollRead().let { it.max > 0 && it.value == it.max }
+            }
             val endBefore = scrollRead()
             assertTrue("Precondition: Settings is at its end: $endBefore", endBefore.value == endBefore.max && endBefore.max > 0)
             capture("p16-end-before-recreate")
