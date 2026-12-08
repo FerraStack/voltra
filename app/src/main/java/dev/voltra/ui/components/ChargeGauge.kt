@@ -25,6 +25,8 @@ import androidx.compose.ui.unit.sp
 import dev.voltra.R
 import dev.voltra.ui.theme.LocalVoltraColors
 
+internal val ChargeRingSize = 182.dp
+
 @Composable
 fun ChargeGauge(
     level: Int,
@@ -46,7 +48,7 @@ fun ChargeGauge(
             .clearAndSetSemantics { contentDescription = gaugeDescription },
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(Modifier.size(182.dp)) {
+        Canvas(Modifier.size(ChargeRingSize)) {
             val stroke = 13.dp.toPx()
             val inset = stroke / 2f
             val arcSize = Size(size.width - stroke, size.height - stroke)

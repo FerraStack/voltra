@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       viewports:
-        description: "Viewports of the first matrix, space separated (default: all four)"
+        description: "Viewports of the first matrix: some of 360x800 540x900 720x960 800x360, space separated, or none (default: all four)"
         required: false
         default: ""
 
@@ -50,6 +50,13 @@ jobs:
         with:
           persist-credentials: false
 
+      # A mistyped manual input fails here, before any setup.
+      - name: Check the viewports input
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          AUDIT_VIEWPORTS: ${{ github.event.inputs.viewports }}
+        run: bash .github/scripts/check-viewports.sh "$AUDIT_VIEWPORTS"
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -79,40 +86,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository/org/robolectric
-          key: robolectric-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts') }}
+          key: robolectric-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts', '.github/scripts/prefetch-robolectric.sh') }}
 
-      # On a cache miss, fetch the two runtime jars the tests ask for (Android 11 and 14 for the API 30
-      # and 34 tests of Robolectric 4.16.1) with curl's own retries, in the layout Robolectric uses, so the
-      # test step does not have to download them. A file is moved into place only when complete. If a file
-      # cannot be fetched (for example after a Robolectric upgrade names other builds), Robolectric
-      # downloads what it needs itself, as before. Keep the names in step with `robolectric` in
-      # gradle/libs.versions.toml.
-      - name: Prefetch the Robolectric runtime jars (retried)
-        if: steps.robolectric-cache.outputs.cache-hit != 'true'
-        # Best effort: a file that cannot be fetched in time is downloaded by Robolectric itself, as before.
-        continue-on-error: true
-        timeout-minutes: 10
-        run: |
-          base=https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented
-          for build in 11-robolectric-6757853-i7 14-robolectric-10818077-i7; do
-            dir="$HOME/.m2/repository/org/robolectric/android-all-instrumented/$build"
-            mkdir -p "$dir"
-            for ext in jar jar.sha512 pom pom.sha512; do
-              name="android-all-instrumented-$build.$ext"
-              [ -s "$dir/$name" ] && continue
-              if curl --fail --silent --show-error --location \
-                --connect-timeout 30 --speed-limit 51200 --speed-time 30 \
-                --retry 5 --retry-all-errors --retry-delay 15 --retry-max-time 120 \
-                --output "$dir/$name.part" "$base/$build/$name"; then
-                mv "$dir/$name.part" "$dir/$name"
-              else
-                rm -f "$dir/$name.part"
-                echo "::warning::Could not prefetch $name; Robolectric will download it"
-              fi
-            done
-          done
-
-      # Only the two prefetch steps retry: this one resolves and downloads the plugins and libraries that the compile,
+      # Only the prefetch steps retry: this one resolves and downloads the plugins and libraries that the compile,
       # unit-test and APK tasks need, so a Maven Central error does not fail the run. It runs no test and
       # no lint, and it sleeps only between attempts.
       - name: Prefetch Gradle dependencies (retried)
@@ -137,6 +113,16 @@ jobs:
             fi
           done
           exit 1
+
+      # On a cache miss, fetch the runtime jars the tests ask for, so the test step does not have to. Their names
+      # are read from the Robolectric jar that the step above downloaded. On a hit this step is skipped: the key
+      # holds the version catalog and the script, so a change of either misses it and fetches again.
+      - name: Prefetch the Robolectric runtime jars (retried)
+        if: steps.robolectric-cache.outputs.cache-hit != 'true'
+        # Best effort: a file that cannot be fetched in time is downloaded by Robolectric itself, as before.
+        continue-on-error: true
+        timeout-minutes: 10
+        run: bash .github/scripts/prefetch-robolectric.sh gradle/libs.versions.toml
 
       # Tests and lint run exactly once; a failure here is a real failure.
       - name: Run unit tests and lint
@@ -189,6 +175,9 @@ jobs:
       - name: Test the emulator boot wait
         run: bash .github/scripts/test-wait-for-boot.sh
 
+      - name: Test the viewport check and the Robolectric prefetch
+        run: bash .github/scripts/test-ci-scripts.sh
+
       - name: Render the UI audit on hosted Android
         if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
         env:
@@ -237,38 +226,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository/org/robolectric
-          key: robolectric-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts') }}
-
-      # On a cache miss, fetch the two runtime jars the tests ask for (Android 11 and 14 for the API 30
-      # and 34 tests of Robolectric 4.16.1) with curl's own retries, in the layout Robolectric uses, so the
-      # test step does not have to download them. A file is moved into place only when complete. If a file
-      # cannot be fetched (for example after a Robolectric upgrade names other builds), Robolectric
-      # downloads what it needs itself, as before. Keep the names in step with `robolectric` in
-      # gradle/libs.versions.toml.
-      - name: Prefetch the Robolectric runtime jars (retried)
-        if: steps.robolectric-cache.outputs.cache-hit != 'true'
-        # Best effort: a file that cannot be fetched in time is downloaded by Robolectric itself, as before.
-        continue-on-error: true
-        timeout-minutes: 10
-        run: |
-          base=https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented
-          for build in 11-robolectric-6757853-i7 14-robolectric-10818077-i7; do
-            dir="$HOME/.m2/repository/org/robolectric/android-all-instrumented/$build"
-            mkdir -p "$dir"
-            for ext in jar jar.sha512 pom pom.sha512; do
-              name="android-all-instrumented-$build.$ext"
-              [ -s "$dir/$name" ] && continue
-              if curl --fail --silent --show-error --location \
-                --connect-timeout 30 --speed-limit 51200 --speed-time 30 \
-                --retry 5 --retry-all-errors --retry-delay 15 --retry-max-time 120 \
-                --output "$dir/$name.part" "$base/$build/$name"; then
-                mv "$dir/$name.part" "$dir/$name"
-              else
-                rm -f "$dir/$name.part"
-                echo "::warning::Could not prefetch $name; Robolectric will download it"
-              fi
-            done
-          done
+          key: robolectric-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts', '.github/scripts/prefetch-robolectric.sh') }}
 
       # The dependencies the render needs (the unit-test runtime classpath included, which the lint model resolves and
       # downloads in full) are fetched first, with retries, so a Maven Central error does not fail the
@@ -288,6 +246,16 @@ jobs:
             fi
           done
           exit 1
+
+      # On a cache miss, fetch the runtime jars the tests ask for, so the test step does not have to. Their names
+      # are read from the Robolectric jar that the step above downloaded. On a hit this step is skipped: the key
+      # holds the version catalog and the script, so a change of either misses it and fetches again.
+      - name: Prefetch the Robolectric runtime jars (retried)
+        if: steps.robolectric-cache.outputs.cache-hit != 'true'
+        # Best effort: a file that cannot be fetched in time is downloaded by Robolectric itself, as before.
+        continue-on-error: true
+        timeout-minutes: 10
+        run: bash .github/scripts/prefetch-robolectric.sh gradle/libs.versions.toml
 
       # Appearance, History & Data (idle, while a file is being read and while the import commits), the import preview
       # (backup and plain CSV), each dialog page by page until its last line has been shown whole (no written page has
@@ -373,38 +341,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository/org/robolectric
-          key: robolectric-${{ hashFiles('head/gradle/libs.versions.toml', 'head/app/build.gradle.kts') }}
-
-      # On a cache miss, fetch the two runtime jars the tests ask for (Android 11 and 14 for the API 30
-      # and 34 tests of Robolectric 4.16.1) with curl's own retries, in the layout Robolectric uses, so the
-      # test step does not have to download them. A file is moved into place only when complete. If a file
-      # cannot be fetched (for example after a Robolectric upgrade names other builds), Robolectric
-      # downloads what it needs itself, as before. Keep the names in step with `robolectric` in
-      # gradle/libs.versions.toml.
-      - name: Prefetch the Robolectric runtime jars (retried)
-        if: steps.robolectric-cache.outputs.cache-hit != 'true'
-        # Best effort: a file that cannot be fetched in time is downloaded by Robolectric itself, as before.
-        continue-on-error: true
-        timeout-minutes: 10
-        run: |
-          base=https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented
-          for build in 11-robolectric-6757853-i7 14-robolectric-10818077-i7; do
-            dir="$HOME/.m2/repository/org/robolectric/android-all-instrumented/$build"
-            mkdir -p "$dir"
-            for ext in jar jar.sha512 pom pom.sha512; do
-              name="android-all-instrumented-$build.$ext"
-              [ -s "$dir/$name" ] && continue
-              if curl --fail --silent --show-error --location \
-                --connect-timeout 30 --speed-limit 51200 --speed-time 30 \
-                --retry 5 --retry-all-errors --retry-delay 15 --retry-max-time 120 \
-                --output "$dir/$name.part" "$base/$build/$name"; then
-                mv "$dir/$name.part" "$dir/$name"
-              else
-                rm -f "$dir/$name.part"
-                echo "::warning::Could not prefetch $name; Robolectric will download it"
-              fi
-            done
-          done
+          key: robolectric-${{ hashFiles('head/gradle/libs.versions.toml', 'head/app/build.gradle.kts', 'head/.github/scripts/prefetch-robolectric.sh') }}
 
       # The dependencies of both revisions are fetched first, with retries, so a Maven Central error does not fail a
       # timing run; the timed runs themselves run exactly once.
@@ -425,6 +362,16 @@ jobs:
               sleep 30
             done
           done
+
+      # On a cache miss, fetch the runtime jars the tests ask for, so the test step does not have to. Their names
+      # are read from the Robolectric jar that the step above downloaded. On a hit this step is skipped: the key
+      # holds the version catalog and the script, so a change of either misses it and fetches again.
+      - name: Prefetch the Robolectric runtime jars (retried)
+        if: steps.robolectric-cache.outputs.cache-hit != 'true'
+        # Best effort: a file that cannot be fetched in time is downloaded by Robolectric itself, as before.
+        continue-on-error: true
+        timeout-minutes: 10
+        run: bash head/.github/scripts/prefetch-robolectric.sh head/gradle/libs.versions.toml
 
       # The same test file runs on both revisions, on this one runner, alternately (base, head, base, head, ...), so
       # machine noise hits both. Each run times 300 calls of HistoryStore.record on a full 20,000-row history, five

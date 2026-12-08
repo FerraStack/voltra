@@ -9,6 +9,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 - The app itself uses the Ember Glow colours of the launcher icon and widget: olive surfaces with a lime accent in the dark theme, pale olive with a darkened lime accent in the light theme, including the window background shown before the first frame and the colours of snackbars. Error, warning and the temperature, current and voltage chart colours are unchanged; layout and text are unchanged.
 
+### Fixed
+- A screen left at its very end came back slightly short of it when Android recreated it; it now returns to where it was left.
+- Landscape at the largest font size: the Overview charge gauge can be seen whole.
+- Screen readers meet each alert threshold slider once, with its name and value together.
+
 ## [1.1.0] - 2026-12-08
 
 ### Added
