@@ -88,31 +88,24 @@ jobs:
           path: ~/.m2/repository/org/robolectric
           key: robolectric-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts', '.github/scripts/prefetch-robolectric.sh') }}
 
+      - name: Test the dependency-fetch retry
+        run: bash .github/scripts/test-retry-dependency-fetch.sh
+
       # Only the prefetch steps retry: this one resolves and downloads the plugins and libraries that the compile,
       # unit-test and APK tasks need, so a Maven Central error does not fail the run. It runs no test and
-      # no lint, and it sleeps only between attempts.
+      # no lint. It compiles on the way, so retry-dependency-fetch.sh tries again only when something could not
+      # be fetched: a compile error fails at once.
       - name: Prefetch Gradle dependencies (retried)
-        run: |
-          for attempt in 1 2 3; do
-            echo "::group::prefetch attempt $attempt"
-            if ./gradlew \
-              :app:compileDebugUnitTestKotlin \
-              :app:generateDebugUnitTestLintModel \
-              :app:assembleDebug \
-              :app:assembleDebugAndroidTest \
-              :app:assembleRelease \
-              -Pvoltra.signReleaseWithDebugKey=true \
-              --stacktrace --console=plain; then
-              echo "::endgroup::"
-              exit 0
-            fi
-            echo "::endgroup::"
-            echo "::warning::Dependency prefetch attempt $attempt failed"
-            if [ "$attempt" -lt 3 ]; then
-              sleep 30
-            fi
-          done
-          exit 1
+        run: >-
+          bash .github/scripts/retry-dependency-fetch.sh
+          ./gradlew
+          :app:compileDebugUnitTestKotlin
+          :app:generateDebugUnitTestLintModel
+          :app:assembleDebug
+          :app:assembleDebugAndroidTest
+          :app:assembleRelease
+          -Pvoltra.signReleaseWithDebugKey=true
+          --stacktrace --console=plain
 
       # On a cache miss, fetch the runtime jars the tests ask for, so the test step does not have to. Their names
       # are read from the Robolectric jar that the step above downloaded. On a hit this step is skipped: the key
@@ -132,13 +125,6 @@ jobs:
           :app:lintDebug
           -Pvoltra.signReleaseWithDebugKey=true
           --stacktrace --console=plain
-
-      - name: Save the Robolectric runtime jars
-        if: success() && steps.robolectric-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.m2/repository/org/robolectric
-          key: ${{ steps.robolectric-cache.outputs.cache-primary-key }}
 
       - name: Verify release smoke APK signature
         run: >-
@@ -191,6 +177,14 @@ jobs:
           path: ${{ runner.temp }}/voltra-ui-audit
           retention-days: 7
 
+      # Last, so that a run that fails any check of this job stores nothing.
+      - name: Save the Robolectric runtime jars
+        if: success() && steps.robolectric-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ steps.robolectric-cache.outputs.cache-primary-key }}
+
   screenshots:
     name: Render History and import screens
     runs-on: ubuntu-24.04
@@ -233,19 +227,8 @@ jobs:
       # run; the render itself runs exactly once.
       - name: Prefetch Gradle dependencies (retried)
         run: |
-          for attempt in 1 2 3; do
-            echo "::group::prefetch attempt $attempt"
-            if ./gradlew :app:compileDebugUnitTestKotlin :app:generateDebugUnitTestLintModel --stacktrace --console=plain; then
-              echo "::endgroup::"
-              exit 0
-            fi
-            echo "::endgroup::"
-            echo "::warning::Dependency prefetch attempt $attempt failed"
-            if [ "$attempt" -lt 3 ]; then
-              sleep 30
-            fi
-          done
-          exit 1
+          bash .github/scripts/retry-dependency-fetch.sh \
+            ./gradlew :app:compileDebugUnitTestKotlin :app:generateDebugUnitTestLintModel --stacktrace --console=plain
 
       # On a cache miss, fetch the runtime jars the tests ask for, so the test step does not have to. Their names
       # are read from the Robolectric jar that the step above downloaded. On a hit this step is skipped: the key
@@ -260,24 +243,30 @@ jobs:
       # Appearance, History & Data (idle, while a file is being read and while the import commits), the import preview
       # (backup and plain CSV), each dialog page by page until its last line has been shown whole (no written page has
       # a line cut at its top edge) and once whole on a tall screen, and the import's result and error messages in the
-      # app's own chrome (merged, provider busy, all readers busy, refused file):
-      # English and Russian, light and dark, font scale 1.0 and 1.3, on a 411 x 891 dp phone.
+      # app's own chrome (merged, provider busy, all readers busy, refused file), and the Health screen and the widget
+      # after an import: English and Russian, light and dark, font scale 1.0 and 1.3, on a 411 x 891 dp phone.
       - name: Render the screens
         run: >-
           ./gradlew
           :app:testDebugUnitTest
           --tests 'dev.voltra.ImportScreenshotsTest'
+          --tests 'dev.voltra.SnackbarSpaceTest'
           -Pvoltra.screenshotDir=build/voltra-screenshots
           --stacktrace --console=plain
 
-      # Eight cases, each with at least fourteen frames: appearance, history idle / reading / committing, one page or
+      # Eight cases, each with at least eighteen frames: appearance, history idle / reading / committing, one page or
       # more and one whole-dialog frame for each of the two dialogs (the test itself fails unless every dialog line was
-      # shown whole), four message frames, the refused preview (nothing to add) and the over-cap preview.
+      # shown whole), four message frames, the refused preview (nothing to add), the over-cap preview, three Health
+      # frames and the widget after an import. Two more show the real app with its longest message, on a phone and
+      # beside the navigation rail.
       - name: Check that every frame was written
         run: |
           count=$(find app/build/voltra-screenshots -name '*.png' | wc -l)
           echo "frames: $count"
-          test "$count" -ge 112
+          test "$count" -ge 146
+          for layout in phone-ru-light-font130 rail-ru-light-font100; do
+            test -f "app/build/voltra-screenshots/14-snackbar-space-$layout.png"
+          done
           for case in en-light-font100 en-light-font130 en-dark-font100 en-dark-font130 \
                       ru-light-font100 ru-light-font130 ru-dark-font100 ru-dark-font130; do
             for frame in 1-appearance 2-history-and-data 3-history-and-data-reading 4-history-and-data-committing \
@@ -285,7 +274,9 @@ jobs:
                          5-import-preview-whole 6-import-preview-plain-csv-whole \
                          8-snackbar-merged-and-pruned 9-snackbar-provider-busy \
                          10-snackbar-readers-busy 11-snackbar-refused-corrupt \
-                         12-import-refused-nothing-to-add 13-import-preview-over-cap-page1; do
+                         12-import-refused-nothing-to-add 13-import-preview-over-cap-page1 \
+                         15-health-after-import 16-health-capacity-history-after-import \
+                         17-health-restored-on-a-new-phone 18-widget-after-import; do
               test -f "app/build/voltra-screenshots/$frame-$case.png"
             done
           done
@@ -347,20 +338,10 @@ jobs:
       # timing run; the timed runs themselves run exactly once.
       - name: Prefetch Gradle dependencies (retried)
         run: |
+          retry="$PWD/head/.github/scripts/retry-dependency-fetch.sh"
           for arm in head base; do
-            for attempt in 1 2 3; do
-              echo "::group::prefetch $arm attempt $attempt"
-              if (cd "$arm" && ./gradlew :app:compileDebugUnitTestKotlin :app:generateDebugUnitTestLintModel --stacktrace --console=plain); then
-                echo "::endgroup::"
-                break
-              fi
-              echo "::endgroup::"
-              echo "::warning::Dependency prefetch of $arm, attempt $attempt failed"
-              if [ "$attempt" -eq 3 ]; then
-                exit 1
-              fi
-              sleep 30
-            done
+            (cd "$arm" && bash "$retry" \
+              ./gradlew :app:compileDebugUnitTestKotlin :app:generateDebugUnitTestLintModel --stacktrace --console=plain)
           done
 
       # On a cache miss, fetch the runtime jars the tests ask for, so the test step does not have to. Their names
