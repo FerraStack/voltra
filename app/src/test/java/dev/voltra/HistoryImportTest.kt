@@ -1160,10 +1160,12 @@ class HistoryImportTest {
             val second = listOf(obs(now - 3 * day, 63, plain = true), obs(now - 2 * day, 64, plain = true), obs(now - day, 65, plain = true))
             store.importSamples(second, 30, now, sources = listOf(5, 5, 9))
             val origins = store.readableDatabase.rawQuery("SELECT level, imported, local FROM samples ORDER BY id", null).use { c ->
-                generateSequence { if (c.moveToNext()) Triple(c.getInt(0), c.getInt(1), c.getInt(2)) else null }.toList()
+                generateSequence {
+                    if (c.moveToNext()) Triple(c.getInt(0), HistoryStore.mergeNumber(c.getLong(1)).toInt(), c.getInt(2)) else null
+                }.toList()
             }
             assertEquals(
-                // One generation per merge (the recorder's eviction priority); the source of the file is the origin tag.
+                // One merge number per merge (the recorder's eviction priority); the source of the file is the origin tag.
                 listOf(Triple(61, 1, 0), Triple(62, 1, -1), Triple(63, 2, 0), Triple(64, 2, 0), Triple(65, 2, -1)),
                 origins,
             )

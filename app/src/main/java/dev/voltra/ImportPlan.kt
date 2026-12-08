@@ -114,9 +114,10 @@ class ImportPlan(
  *     held back for a row near the edge: it ages out like any other row when the recorder's saves reach it.
  *  4. If the history would exceed the sample cap, the oldest rows *of the file* (by time, earlier position first on a
  *     tie) are dropped. A merge never evicts a stored row, so no input order can push out newer local history.
- *     The cap is [CAPACITY], one below the table's size limit: the recorder evicts the first row by insertion order
- *     when its next save would exceed [HistoryStore.MAX_SAMPLES], and that save follows an import immediately, so the
- *     import leaves that one slot free instead of letting its own refresh evict a row.
+ *     The cap is [CAPACITY], one below the table's size limit: the recorder evicts a row when its next save would
+ *     exceed [HistoryStore.MAX_SAMPLES], and that save follows an import immediately, so the import leaves that one
+ *     slot free instead of letting its own refresh evict a row. (Which row goes once the table is over the limit:
+ *     [HistoryStore.MERGE_STRIDE].)
  */
 object ImportPlanner {
     /** Rows an import may leave in the table: room is kept for the recorder's very next save. */

@@ -1,8 +1,11 @@
 package dev.voltra
 
 import android.app.Application
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteDatabaseLockedException
+import android.database.sqlite.SQLiteException
+import android.database.sqlite.SQLiteOpenHelper
 import androidx.test.core.app.ApplicationProvider
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -220,6 +223,78 @@ class HistoryEvictionTest {
         }
     }
 
+    /**
+     * The file may list a newer sample before an older one (a clock rollback on the old phone, or a hand-edited file).
+     * Near the cap the older sample still goes first, in both file orders; the rows are stored in the file's order all
+     * the same, and the rows already on the device (recorded here or restored earlier, however old) outlast both.
+     */
+    @Test
+    fun nearTheCapTheOlderMergedSampleGoesFirstInBothFileOrders() {
+        val older = obs(now - 5 * day, 71)
+        val newer = obs(now - 4 * day, 72)
+        for (file in listOf(listOf(newer, older), listOf(older, newer))) {
+            for (sources in listOf(null, listOf(0, 1))) {
+                val label = "file=${file.map { it.level }} sources=$sources"
+                context.deleteDatabase(dbName)
+                HistoryStore(context, dbName).use { store ->
+                    store.seedLocalRows(19_996, now - 20 * day)
+                    val earlierMerge = obs(now - 25 * day, 22) // older than everything, restored by an earlier merge
+                    store.importSamples(listOf(earlierMerge), 30, now)
+                    val result = store.importSamples(file, 30, now, sources = sources)
+                    assertEquals(label, 2, result.stored)
+                    assertEquals(label, ImportPlanner.CAPACITY, result.totalAfter)
+                    assertEquals("$label: stored in the file's order", file, store.observations().takeLast(2))
+                }
+                // The ranking is in the database: a new process evicts the same way.
+                HistoryStore(context, dbName).use { store ->
+                    val local = store.observations().filter { it.level == 5 }
+                    assertEquals(label, 19_996, local.size)
+                    store.record(reading(now, 50)) // fills the table
+                    store.record(reading(now + 10 * minute, 51)) // evicts one row
+                    assertTrue("$label: the older sample went", older !in store.observations())
+                    assertTrue("$label: the newer sample stayed", newer in store.observations())
+                    store.record(reading(now + 20 * minute, 50))
+                    assertTrue("$label: then the newer one", newer !in store.observations())
+                    assertEquals("$label: the earlier merge's row is still there", 1, store.observations().count { it.level == 22 })
+                    assertEquals("$label: no local row went", local, store.observations().filter { it.level == 5 })
+                    store.record(reading(now + 30 * minute, 51))
+                    assertEquals("$label: only now the earlier merge's row", 0, store.observations().count { it.level == 22 })
+                    assertEquals(label, local, store.observations().filter { it.level == 5 })
+                    assertEquals(label, HistoryStore.MAX_SAMPLES, store.observations().size)
+                }
+            }
+        }
+    }
+
+    /** Several evictions from a file in no particular order; on equal times the earlier position goes first. */
+    @Test
+    fun aScrambledFileIsEvictedStrictlyBySampleTime() {
+        HistoryStore(context, dbName).use { store ->
+            store.seedLocalRows(19_994, now - 20 * day)
+            val file = listOf(
+                obs(now - 2 * day, 83),
+                obs(now - 5 * day, 81),
+                obs(now - day, 85),
+                obs(now - 3 * day, 82), // same time as the next row, listed first, so it goes first
+                obs(now - 3 * day, 92),
+            )
+            assertEquals(5, store.importSamples(file, 30, now).stored)
+            assertEquals(file, store.observations().takeLast(5))
+            store.record(reading(now, 50)) // the table is now full
+            assertEquals(HistoryStore.MAX_SAMPLES, store.observations().size)
+            val evictionOrder = listOf(81, 82, 92, 83, 85)
+            evictionOrder.indices.forEach { save ->
+                store.record(reading(now + (save + 1) * 10 * minute, 50 + (save + 1) % 2))
+                assertEquals(
+                    "save $save",
+                    evictionOrder.drop(save + 1).sorted(),
+                    store.observations().map { it.level }.filter { it > 80 }.sorted(),
+                )
+            }
+            assertEquals(19_994, store.observations().count { it.level == 5 })
+        }
+    }
+
     @Test
     fun sourcesOfDifferentMergesStayApartEvenWhenTheFileCalledThemTheSame() {
         HistoryStore(context, dbName).use { store ->
@@ -333,7 +408,7 @@ class HistoryEvictionTest {
             // A later merge numbers its rows after the generation already in the file.
             store.importSamples(listOf(obs(now - day - 12 * 60 * minute, 44)), 90, now)
             val after = store.readableDatabase.rawQuery("SELECT level, imported FROM samples ORDER BY id", null).use { c ->
-                generateSequence { if (c.moveToNext()) c.getInt(0) to c.getInt(1) else null }.toList()
+                generateSequence { if (c.moveToNext()) c.getInt(0) to mergeAt(c, 1) else null }.toList()
             }
             assertEquals(listOf(41 to 0, 42 to 1, 44 to 2, 43 to 0), after)
         }
@@ -402,11 +477,104 @@ class HistoryEvictionTest {
             generateSequence { if (c.moveToNext()) c.getInt(0) else null }.toList()
         }
 
-    /** (eviction generation, local flag) of every stored row, in storage order. */
+    private fun mergeAt(cursor: Cursor, column: Int): Int = HistoryStore.mergeNumber(cursor.getLong(column)).toInt()
+
+    /** (merge number, local tag) of every stored row, in storage order. */
     private fun origins(store: HistoryStore): List<Pair<Int, Int>> =
         store.readableDatabase.rawQuery("SELECT imported, local FROM samples ORDER BY id", null).use { c ->
-            generateSequence { if (c.moveToNext()) c.getInt(0) to c.getInt(1) else null }.toList()
+            generateSequence { if (c.moveToNext()) mergeAt(c, 0) to c.getInt(1) else null }.toList()
         }
+
+    /** Every column of every row of [sql]'s result, as text. */
+    private fun dump(db: SQLiteDatabase, sql: String): List<List<String?>> =
+        db.rawQuery(sql, null).use { c ->
+            generateSequence { if (c.moveToNext()) List(c.columnCount) { c.getString(it) } else null }.toList()
+        }
+
+    // --- version 10: the schema of version 9, which a version-9 build must not open --------------------------------
+
+    /** A file as a version-9 development build left it, with rows of two merges (bare merge numbers in `imported`). */
+    private fun writeVersionNineDatabase() {
+        val path = context.getDatabasePath(dbName)
+        path.parentFile?.mkdirs()
+        SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
+            db.execSQL(
+                "CREATE TABLE samples (id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, level INTEGER NOT NULL, " +
+                    "plugged INTEGER NOT NULL, charging INTEGER NOT NULL, counter INTEGER, temperature REAL, screen_on INTEGER, " +
+                    "plug_type INTEGER, current_ua INTEGER, voltage_mv INTEGER, imported INTEGER NOT NULL DEFAULT 0, " +
+                    "local INTEGER NOT NULL DEFAULT 1)",
+            )
+            db.execSQL("CREATE INDEX samples_time ON samples(time)")
+            db.execSQL("CREATE INDEX samples_evict ON samples(imported DESC, id ASC)")
+            db.execSQL("CREATE INDEX samples_local ON samples(local, id)")
+            db.execSQL("CREATE TABLE history_settings (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
+            db.execSQL("INSERT INTO history_settings(key, value) VALUES ('retention_days', 90)")
+            listOf(
+                Triple(41, 0, 1),
+                Triple(42, 1, 0),
+                Triple(43, 1, -1),
+                Triple(44, 2, 0),
+                Triple(45, 0, 1),
+            ).forEachIndexed { index, (level, imported, local) ->
+                db.execSQL(
+                    "INSERT INTO samples(time,level,plugged,charging,imported,local) VALUES (${now - (6 - index) * day},$level,0,0,$imported,$local)",
+                )
+            }
+            db.version = 9
+        }
+    }
+
+    @Test
+    fun aVersionNineDatabaseUpgradesToTenWithoutAnySchemaOrRowChange() {
+        writeVersionNineDatabase()
+        val schemaSql = "SELECT type, name, sql FROM sqlite_master ORDER BY name"
+        val rowsSql = "SELECT * FROM samples ORDER BY id"
+        val path = context.getDatabasePath(dbName).path
+        val before = SQLiteDatabase.openDatabase(path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            // PRAGMA schema_version counts every schema change, a dropped and recreated index included.
+            Triple(dump(db, schemaSql), dump(db, rowsSql), dump(db, "PRAGMA schema_version"))
+        }
+        HistoryStore(context, dbName).use { store ->
+            val db = store.writableDatabase
+            assertEquals(10, db.version)
+            assertEquals(before, Triple(dump(db, schemaSql), dump(db, rowsSql), dump(db, "PRAGMA schema_version")))
+            assertEquals(90, store.retentionDays())
+            val stored = store.storedRows()
+            assertEquals(listOf(41, 45), stored.localObservations.map { it.level })
+            assertEquals("the three merged sources stay apart", 3, stored.sources.slice(1..3).toSet().size)
+            // A later merge is numbered after the bare numbers already in the file, and ranks behind their rows.
+            store.importSamples(listOf(obs(now - 12 * 60 * minute, 46)), 90, now)
+            assertEquals(listOf(0 to 1, 1 to 0, 1 to -1, 2 to 0, 0 to 1, 3 to 0), origins(store))
+            assertEquals(
+                listOf(46, 44),
+                dump(db, "SELECT level FROM samples ORDER BY imported DESC, id ASC LIMIT 2").map { it.single()!!.toInt() },
+            )
+        }
+    }
+
+    @Test
+    fun aVersionNineBuildRefusesToOpenTheUpgradedDatabaseAndChangesNothing() {
+        HistoryStore(context, dbName).use { store ->
+            store.seed(now - 2 * day to 50)
+            store.importSamples(listOf(obs(now - day, 60)), 30, now, sources = listOf(0))
+        }
+        val rows = HistoryStore(context, dbName).use { dump(it.readableDatabase, "SELECT * FROM samples ORDER BY id") }
+        // What a version-9 build does on open: it asks for version 9 and has no downgrade hook of its own.
+        val older = object : SQLiteOpenHelper(context, dbName, null, 9) {
+            override fun onCreate(db: SQLiteDatabase) = Unit
+            override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        }
+        try {
+            assertThrows(SQLiteException::class.java) { older.writableDatabase }
+            assertThrows(SQLiteException::class.java) { older.readableDatabase }
+        } finally {
+            older.close()
+        }
+        HistoryStore(context, dbName).use { store ->
+            assertEquals(10, store.readableDatabase.version)
+            assertEquals(rows, dump(store.readableDatabase, "SELECT * FROM samples ORDER BY id"))
+        }
+    }
 
     @Test
     fun aVersionEightDatabaseGainsTheLocalColumnAndItsIndexAndKeepsItsRows() {
