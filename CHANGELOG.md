@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+- The monitoring and charge-limit notifications use the Ember Glow mark (charge ring and bolt) as their status bar icon.
+- The home-screen widget uses the Ember Glow colours: a deep olive card with lime and light-lime text, in both system themes. Layout and content are unchanged.
+
 ### Added
 - Local history backup and import for moving to a new phone without any cloud service: Settings → History & Data → Export backup / Import backup, through the Android file picker (no storage permission, no network; the pickers ask the system for on-device locations only, `EXTRA_LOCAL_ONLY`). The versioned plain-text format (`voltra-backup-YYYY-MM-DD.voltra`, with sample count and SHA-256 trailer) is documented in `docs/BACKUP_FORMAT.md`.
 - Import is a merge, and only a merge: it validates the whole file (format, schema version, row ranges, truncation, checksum) before the history database is touched, shows the date range and the exact outcome (added, already present, skipped), and then adds what the file brings. It never deletes a stored sample. A restore is not always identical to the backup, even on a new phone with an empty history: an import keeps at most 19,999 samples, so one of a full 20,000-row backup is left out, and samples older than the retention limit at the time of the import are skipped (as are samples dated after it). Samples are matched by their complete row, so distinct readings in the same millisecond are never merged away; when the history is full the file's oldest samples are skipped; the stored order is kept so clock-rollback sessions stay split; `-0.0` and `0.0` temperatures are the same value.

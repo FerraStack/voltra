@@ -3,10 +3,10 @@
     <!-- Window background shown before Compose draws; mirrors VoltraLightColorScheme.background. -->
     <color name="window_background">#F4F7F3</color>
 
-    <!-- Home-screen widget palette. The widget keeps one dark card in every system theme. -->
-    <color name="widget_surface">#1B2620</color>
-    <color name="widget_stroke">#2E3D34</color>
-    <color name="widget_brand">#BCF36B</color>
-    <color name="widget_level_text">#EEF4EA</color>
-    <color name="widget_detail_text">#9CAB9F</color>
+    <!-- Home-screen widget palette: Ember Glow (branding/icon/README.md). The widget keeps one dark card in every system theme. -->
+    <color name="widget_surface">#1F2D0B</color> <!-- tile olive -->
+    <color name="widget_stroke">#3B5014</color> <!-- 18 % tile lime over the olive -->
+    <color name="widget_brand">#B8F03C</color> <!-- tile lime -->
+    <color name="widget_level_text">#F6FFA8</color> <!-- light end of the mark's gradient -->
+    <color name="widget_detail_text">#ABB671</color> <!-- 65 % of that light end over the olive -->
 </resources>
