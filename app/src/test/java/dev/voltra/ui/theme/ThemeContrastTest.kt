@@ -63,6 +63,7 @@ class ThemeContrastTest {
             "outline/background" to (scheme.outline to scheme.background),
             "switch thumb off/track" to (scheme.outline to scheme.surfaceContainerHighest),
             "gauge arc, slider, switch on" to (scheme.primary to scheme.surfaceContainer),
+            "gauge arc/track" to (scheme.primary to extended.gaugeTrack),
             "slider active/inactive track" to (scheme.primary to scheme.secondaryContainer),
             "selected nav icon" to (scheme.onPrimaryContainer to scheme.primaryContainer),
             "level line" to (extended.chartLevel to scheme.surfaceContainer),

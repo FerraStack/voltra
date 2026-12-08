@@ -31,10 +31,14 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.outlined.Assessment as AssessmentOutlined
+import androidx.compose.material.icons.outlined.FavoriteBorder as FavoriteOutlined
+import androidx.compose.material.icons.outlined.OfflineBolt as OfflineBoltOutlined
+import androidx.compose.material.icons.outlined.Settings as SettingsOutlined
+import androidx.compose.material.icons.rounded.Assessment
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.OfflineBolt
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -58,15 +62,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -86,14 +94,56 @@ private data class NavItemSpec(
     val labelRes: Int,
     val headerRes: Int,
     val icon: ImageVector,
+    val selectedIcon: ImageVector,
 )
 
+// Each pair is an outlined and a filled drawing of one glyph. Material's bolt and timeline look the same in both
+// styles, so Overview uses the bolt in a circle and History the bar chart.
 private val NavItems = listOf(
-    NavItemSpec(NavDestination.OVERVIEW, R.string.nav_overview, R.string.header_overview, Icons.Rounded.Bolt),
-    NavItemSpec(NavDestination.HISTORY, R.string.nav_history, R.string.header_history, Icons.Rounded.Timeline),
-    NavItemSpec(NavDestination.HEALTH, R.string.nav_health, R.string.header_health, Icons.Rounded.Favorite),
-    NavItemSpec(NavDestination.SETTINGS, R.string.nav_settings, R.string.header_settings, Icons.Rounded.Settings),
+    NavItemSpec(
+        NavDestination.OVERVIEW, R.string.nav_overview, R.string.header_overview,
+        icon = Icons.Outlined.OfflineBoltOutlined, selectedIcon = Icons.Rounded.OfflineBolt,
+    ),
+    NavItemSpec(
+        NavDestination.HISTORY, R.string.nav_history, R.string.header_history,
+        icon = Icons.Outlined.AssessmentOutlined, selectedIcon = Icons.Rounded.Assessment,
+    ),
+    NavItemSpec(
+        NavDestination.HEALTH, R.string.nav_health, R.string.header_health,
+        icon = Icons.Outlined.FavoriteOutlined, selectedIcon = Icons.Rounded.Favorite,
+    ),
+    NavItemSpec(
+        NavDestination.SETTINGS, R.string.nav_settings, R.string.header_settings,
+        icon = Icons.Outlined.SettingsOutlined, selectedIcon = Icons.Rounded.Settings,
+    ),
 )
+
+// The selected tab is told apart by shape and weight too, not only by colour (whose differences are below 3:1):
+// a filled glyph and a bold label, in the bar and in the rail.
+@Composable
+private fun NavIcon(item: NavItemSpec, selected: Boolean) {
+    val icon = if (selected) item.selectedIcon else item.icon
+    // The tag names the drawing in use, for the test that guards the cue.
+    Icon(icon, contentDescription = null, modifier = Modifier.testTag(icon.name))
+}
+
+@Composable
+private fun NavLabel(item: NavItemSpec, selected: Boolean) {
+    val label = stringResource(item.labelRes)
+    // Both weights are always laid out and only one is shown, so choosing a tab does not widen the rail or move
+    // anything. The bold one drops the style's tracking: it is then no wider than the regular one and does not
+    // start to wrap at a large font where the regular one fits.
+    Box(contentAlignment = Alignment.TopCenter) {
+        for (bold in listOf(false, true)) {
+            Text(
+                text = label,
+                fontWeight = if (bold) FontWeight.Bold else null,
+                letterSpacing = if (bold) 0.sp else TextUnit.Unspecified,
+                modifier = if (bold == selected) Modifier else Modifier.alpha(0f).clearAndSetSemantics {},
+            )
+        }
+    }
+}
 
 /** The bottom navigation of the phone layout. Shared with the tests that render the app's own chrome. */
 @Composable
@@ -109,9 +159,39 @@ internal fun VoltraNavigationBar(selected: NavDestination, onSelect: (NavDestina
             NavigationBarItem(
                 selected = selected == item.destination,
                 onClick = { onSelect(item.destination) },
-                icon = { Icon(item.icon, contentDescription = null) },
-                label = { Text(stringResource(item.labelRes)) },
+                icon = { NavIcon(item, selected == item.destination) },
+                label = { NavLabel(item, selected == item.destination) },
                 colors = NavigationBarItemDefaults.colors(
+                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                ),
+            )
+        }
+    }
+}
+
+/** The side navigation of the wide layout. Shared with the tests, like the bar. */
+@Composable
+internal fun VoltraNavigationRail(selected: NavDestination, onSelect: (NavDestination) -> Unit) {
+    NavigationRail(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        windowInsets = WindowInsets.safeDrawing.only(
+            WindowInsetsSides.Vertical + WindowInsetsSides.Start,
+        ),
+        modifier = Modifier.fillMaxHeight(),
+    ) {
+        Spacer(Modifier.height(12.dp))
+        NavItems.forEach { item ->
+            NavigationRailItem(
+                selected = selected == item.destination,
+                onClick = { onSelect(item.destination) },
+                icon = { NavIcon(item, selected == item.destination) },
+                label = { NavLabel(item, selected == item.destination) },
+                colors = NavigationRailItemDefaults.colors(
                     indicatorColor = MaterialTheme.colorScheme.primaryContainer,
                     selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     selectedTextColor = MaterialTheme.colorScheme.onSurface,
@@ -471,31 +551,7 @@ fun VoltraApp(
                 ),
             ) { innerPadding ->
                 Row(modifier = Modifier.fillMaxSize()) {
-                    NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        windowInsets = WindowInsets.safeDrawing.only(
-                            WindowInsetsSides.Vertical + WindowInsetsSides.Start,
-                        ),
-                        modifier = Modifier.fillMaxHeight(),
-                    ) {
-                        Spacer(Modifier.height(12.dp))
-                        NavItems.forEach { item ->
-                            NavigationRailItem(
-                                selected = state.selectedTab == item.destination,
-                                onClick = { viewModel.selectTab(item.destination) },
-                                icon = { Icon(item.icon, contentDescription = null) },
-                                label = { Text(stringResource(item.labelRes)) },
-                                colors = NavigationRailItemDefaults.colors(
-                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                ),
-                            )
-                        }
-                    }
+                    VoltraNavigationRail(selected = state.selectedTab, onSelect = viewModel::selectTab)
                     body(
                         Modifier
                             .weight(1f)
