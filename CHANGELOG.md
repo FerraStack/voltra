@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- A screen left at its very end came back slightly short of it when Android recreated it; it now returns to where it was left.
+- Landscape at the largest font size: the Overview charge gauge can be seen whole.
+- Screen readers meet each alert threshold slider once, with its name and value together.
+
 ## [1.1.0] - 2026-12-08
 
 ### Added
