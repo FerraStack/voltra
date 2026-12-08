@@ -1,0 +1,54 @@
+name: Temporary review frames
+
+on:
+  push:
+    branches: ['feat/ember-glow-notification-widget']
+
+permissions:
+  contents: read
+
+jobs:
+  frames:
+    name: Capture before and after frames
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: head
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 9d5eb79
+          path: base
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: >-
+            platform-tools
+            platforms;android-36.1
+            build-tools;36.0.0
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+      - name: Build both revisions
+        run: |
+          cp head/app/src/androidTest/java/dev/voltra/TmpEmberFramesTest.kt base/app/src/androidTest/java/dev/voltra/
+          for tree in base head; do
+            (cd "$tree" && for attempt in 1 2 3; do
+              ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --console=plain && exit 0
+              sleep 30
+            done; exit 1)
+          done
+      - name: Capture
+        run: bash head/.github/scripts/tmp-frames.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ember-frames
+          path: ${{ runner.temp }}/ember-frames
+          retention-days: 7
