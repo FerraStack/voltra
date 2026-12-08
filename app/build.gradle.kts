@@ -17,6 +17,8 @@ android {
         targetSdk = 36
         versionCode = 2
         versionName = "1.1.0"
+        // The launcher label; builds not signed with the release key replace it (see buildTypes).
+        manifestPlaceholders["appLabel"] = "@string/app_name"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -39,7 +41,19 @@ android {
         }
     }
 
+    // A build that is not signed with the release key is a different app, "Voltra (debug)" (dev.voltra.debug):
+    // it installs beside a release install and never takes its place or blocks its next update.
+    // CONTRIBUTING.md, "Debug builds".
+    val debugApplicationIdSuffix = ".debug"
+    val debugVersionNameSuffix = "-debug"
+    val debugAppLabel = "Voltra (debug)"
+
     buildTypes {
+        debug {
+            applicationIdSuffix = debugApplicationIdSuffix
+            versionNameSuffix = debugVersionNameSuffix
+            manifestPlaceholders["appLabel"] = debugAppLabel
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -51,6 +65,9 @@ android {
                 signingConfig = signingConfigs.getByName("release")
             } else if (signReleaseWithDebugKey) {
                 signingConfig = signingConfigs.getByName("debug")
+                applicationIdSuffix = debugApplicationIdSuffix
+                versionNameSuffix = debugVersionNameSuffix
+                manifestPlaceholders["appLabel"] = debugAppLabel
             }
         }
     }

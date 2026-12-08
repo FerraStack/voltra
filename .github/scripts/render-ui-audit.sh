@@ -113,7 +113,7 @@ adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 # command implementation." to `cmd appwidget`; the grant is the `appwidget` utility. A refusal stops the
 # job here, and the widget host test itself asserts that the bind then succeeds.
 grant_log="$output/grantbind.log"
-adb shell appwidget grantbind --package dev.voltra --user 0 2>&1 | tee "$grant_log"
+adb shell appwidget grantbind --package dev.voltra.debug --user 0 2>&1 | tee "$grant_log"
 if grep -Eiq 'no shell command|not found|exception|usage' "$grant_log"; then
     echo "The widget bind grant was refused" >&2
     exit 1
@@ -125,7 +125,7 @@ if [[ $viewports == none ]]; then viewports=; fi
 for viewport in $viewports; do
     adb shell wm size "$viewport"
     for language in en ru; do
-        adb shell cmd locale set-app-locales dev.voltra --user 0 --locales "$language"
+        adb shell cmd locale set-app-locales dev.voltra.debug --user 0 --locales "$language"
         for theme in light dark; do
             night=no
             if [[ $theme == dark ]]; then night=yes; fi
@@ -138,9 +138,9 @@ for viewport in $viewports; do
                 timeout 300 adb shell am instrument -w -e class dev.voltra.UiAuditScreenshotTest#renderChangedScreens \
                     -e auditProfile "$name" -e auditLocale "$language" -e auditTheme "$theme" \
                     -e auditFont "$scale" -e auditWidth "${viewport%x*}" \
-                    dev.voltra.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
+                    dev.voltra.debug.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
                 # am instrument can exit zero even on an assertion failure.
-                adb exec-out run-as dev.voltra tar -C files -cf - "ui-audit/$name" | tar -xf - -C "$output"
+                adb exec-out run-as dev.voltra.debug tar -C files -cf - "ui-audit/$name" | tar -xf - -C "$output"
                 grep -Fq 'OK (1 test)' "$log"
                 expected_frames=12
                 if [[ $viewport == 360x800 ]]; then expected_frames=22; fi
@@ -154,13 +154,13 @@ done
 # The first read fails in the view model's constructor: held back like every other read, no failure may
 # show, so the failure that the next check sees is the constructor's own.
 adb shell wm size 360x800
-adb shell cmd locale set-app-locales dev.voltra --user 0 --locales en
+adb shell cmd locale set-app-locales dev.voltra.debug --user 0 --locales en
 adb shell cmd uimode night no
 adb shell settings put system font_scale 1.0
 log="$output/startup-control.log"
 echo "::group::startup-control"
 timeout 120 adb shell am instrument -w -e class dev.voltra.UiAuditScreenshotTest#startupFailureNeedsTheConstructorRead \
-    -e auditStartupControl 1 dev.voltra.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
+    -e auditStartupControl 1 dev.voltra.debug.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
 grep -Fq 'OK (1 test)' "$log"
 echo "::endgroup::"
 
@@ -168,7 +168,7 @@ echo "::endgroup::"
 # ticks, Health wording and rotation of an open activity, with matching and mismatched app and system themes.
 adb shell wm size 360x800
 for language in en ru; do
-    adb shell cmd locale set-app-locales dev.voltra --user 0 --locales "$language"
+    adb shell cmd locale set-app-locales dev.voltra.debug --user 0 --locales "$language"
     for combo in "light light 1.0" "dark dark 1.0" "light light 2.0" "dark dark 2.0" "dark light 2.0" "light dark 2.0"; do
         read -r app_theme system_theme scale <<<"$combo"
         night=no
@@ -182,8 +182,8 @@ for language in en ru; do
         timeout 300 adb shell am instrument -w -e class dev.voltra.UiAuditScreenshotTest#exerciseChangedPaths \
             -e auditPaths 1 -e auditProfile "$name" -e auditLocale "$language" -e auditTheme "$app_theme" \
             -e auditSystem "$system_theme" -e auditFont "$scale" -e auditWidth 360 \
-            dev.voltra.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
-        adb exec-out run-as dev.voltra tar -C files -cf - "ui-audit/$name" | tar -xf - -C "$output"
+            dev.voltra.debug.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
+        adb exec-out run-as dev.voltra.debug tar -C files -cf - "ui-audit/$name" | tar -xf - -C "$output"
         grep -Fq 'OK (1 test)' "$log"
         test "$(find "$output/ui-audit/$name" -name '*.png' | wc -l)" -eq 16
         echo "::endgroup::"
@@ -193,7 +193,7 @@ done
 # A widget bound to a real host view: one instance with a 180x110 dp and a 260x80 dp configuration, resized
 # and rotated, in both themes and languages at normal and large font.
 for language in en ru; do
-    adb shell cmd locale set-app-locales dev.voltra --user 0 --locales "$language"
+    adb shell cmd locale set-app-locales dev.voltra.debug --user 0 --locales "$language"
     for theme in light dark; do
         night=no
         if [[ $theme == dark ]]; then night=yes; fi
@@ -207,8 +207,8 @@ for language in en ru; do
             timeout 240 adb shell am instrument -w -e class dev.voltra.UiAuditScreenshotTest#exerciseHostedWidget \
                 -e auditHostedWidget 1 -e auditProfile "$name" -e auditLocale "$language" -e auditTheme "$theme" \
                 -e auditFont "$scale" -e auditWidth 360 \
-                dev.voltra.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
-            adb exec-out run-as dev.voltra tar -C files -cf - "ui-audit/$name" | tar -xf - -C "$output"
+                dev.voltra.debug.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
+            adb exec-out run-as dev.voltra.debug tar -C files -cf - "ui-audit/$name" | tar -xf - -C "$output"
             grep -Fq 'OK (1 test)' "$log"
             test "$(find "$output/ui-audit/$name" -name '*.png' | wc -l)" -eq 6
             echo "::endgroup::"

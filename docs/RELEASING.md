@@ -43,3 +43,7 @@ Never commit keystore files or passwords to the repository.
 6. Uploads the R8 `mapping.txt` as a workflow artifact (90-day retention).
 7. Computes `SHA256SUMS` and deletes the temporary keystore in `if: always()`.
 8. Publishes `voltra-<version>.apk`, `voltra-<version>.aab`, and `SHA256SUMS` to GitHub Releases.
+
+## Release text
+
+The published release body opens with a **Which file do I download?** block (the APK for phones, what the other files are, and how to update), followed by GitHub's generated notes. The block lives in the publish step of the release workflow; change it there when the published files change. Keep it at the top when you edit a release body by hand.
