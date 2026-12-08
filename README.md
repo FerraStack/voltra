@@ -1,13 +1,69 @@
+<div align="center">
+
+<img src="branding/icon/icon-512.png" width="128" alt="Voltra logo">
+
 # Voltra
 
-[![Android CI](https://github.com/FerraStack/voltra/actions/workflows/android.yml/badge.svg)](https://github.com/FerraStack/voltra/actions/workflows/android.yml)
+**Understand your phone's battery, completely offline.**
+
+[![Latest release](https://img.shields.io/github/v/release/FerraStack/voltra)](https://github.com/FerraStack/voltra/releases/latest)
+[![License](https://img.shields.io/github/license/FerraStack/voltra)](LICENSE)
+[![CI](https://github.com/FerraStack/voltra/actions/workflows/android.yml/badge.svg)](https://github.com/FerraStack/voltra/actions/workflows/android.yml)
 [![Release](https://github.com/FerraStack/voltra/actions/workflows/release.yml/badge.svg)](https://github.com/FerraStack/voltra/actions/workflows/release.yml)
 
-Voltra is a private, 100% offline Android battery companion built with Kotlin and Jetpack Compose. It records local battery telemetry, separates charging and discharging sessions, estimates remaining battery capacity from observed charge-counter spans, and stays honest about what Android sensors can and cannot measure.
+<a href="https://github.com/FerraStack/voltra/releases/latest"><img src="https://img.shields.io/badge/Download-latest%20APK-3B6B12?style=for-the-badge&logo=android&logoColor=white" height="48" alt="Download the latest APK"></a>
+
+Android 7.0 or newer · free and open source (Apache-2.0)
+
+<img src="docs/screenshots/overview-dark.png" width="200" alt="Overview with the charge gauge">
+<img src="docs/screenshots/history-light.png" width="200" alt="History chart of current, light theme">
+<img src="docs/screenshots/health-dark.png" width="200" alt="Estimated capacity and capacity history">
+<img src="docs/screenshots/backup-dark.png" width="200" alt="Backup and CSV export in Settings">
+
+<sub>Screenshots from the app on the CI emulator, with test data.</sub>
+
+</div>
 
 ## Download
 
-Download the latest signed APK and `SHA256SUMS` from [GitHub Releases](https://github.com/FerraStack/voltra/releases).
+### ⬇️ [Get the latest release](https://github.com/FerraStack/voltra/releases/latest)
+
+Take the file named `voltra-<version>.apk`. It runs on **Android 7.0 or newer**, on ARM and x86 devices.
+The `.aab` file beside it is an app-store bundle and can't be installed directly.
+
+### Install
+
+1. On your phone, open the [latest release](https://github.com/FerraStack/voltra/releases/latest) and download `voltra-<version>.apk`.
+2. Open the downloaded file. If Android asks, allow your browser or file manager to
+   **install unknown apps**, then go back.
+3. Tap **Install**, then **Open**.
+
+### Update
+
+Download the newer APK and install it over the app you have; don't uninstall first. Android
+accepts an update only when it is signed with the same certificate as the installed app.
+
+### Verify your download
+
+Each release carries a `SHA256SUMS` file next to the APK. With both in one folder:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+To check who signed it, run `apksigner verify --print-certs` on the APK (from the Android SDK
+build tools). The certificate SHA-256 digest of the current release is:
+
+```
+885de7517cd64e90789fa2f5dea8a392f4b56481c3e891c816efccfab9dc5c12
+```
+
+## About
+
+Voltra is a private, 100% offline Android battery companion built with Kotlin and Jetpack Compose. It records local battery telemetry, separates charging and discharging sessions, estimates remaining battery capacity from observed charge-counter spans, and stays honest about what Android sensors can and cannot measure.
+
+No network permission, accounts, analytics or ads: see the [privacy policy](PRIVACY.md).
+What changed in each version is in the [changelog](CHANGELOG.md).
 
 ## Features
 
@@ -68,3 +124,7 @@ Requires Android SDK 36.1 and JDK 17+.
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), [docs/RESEARCH.md](docs/RESEARCH.md), [docs/ROADMAP.md](docs/ROADMAP.md), and [docs/RELEASING.md](docs/RELEASING.md).
+
+## License
+
+[Apache-2.0](LICENSE).
