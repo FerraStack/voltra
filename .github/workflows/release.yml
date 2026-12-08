@@ -127,6 +127,8 @@ jobs:
           apk=app/build/outputs/apk/release/app-release.apk
           aab=app/build/outputs/bundle/release/app-release.aab
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$apk"
+          package="$("$ANDROID_HOME/build-tools/36.0.0/aapt2" dump packagename "$apk")"
+          [ "$package" = dev.voltra ] || { echo "::error::$apk is $package, not dev.voltra"; exit 1; }
           jarsigner -verify "$aab"
           mkdir -p dist
           cp "$apk" "dist/voltra-${VERSION}.apk"
@@ -180,8 +182,18 @@ jobs:
           set -euo pipefail
           cd dist
           sha256sum --check SHA256SUMS
+          # The top of the release text (docs/RELEASING.md); GitHub's generated notes follow it.
+          sed "s/@VERSION@/${VERSION}/g" > "$RUNNER_TEMP/download-notes.md" <<'EOF'
+          ## Which file do I download?
+
+          - **Phones and tablets (arm64-v8a):** `voltra-@VERSION@.apk`. It is the only APK; the same file also covers other CPU types, including x86_64 emulators and Chromebooks.
+          - `voltra-@VERSION@.aab`: an app store bundle; it cannot be installed on a device.
+          - `SHA256SUMS`: checksums of the files above.
+
+          **Updating:** install the new APK over the old version; don't uninstall first. If Android says the package conflicts with an existing package, you have a non-release build installed: uninstall it first (in-app data is lost, including the battery history).
+          EOF
           # Never overwrite an existing release's binaries on a rerun.
-          args=(--verify-tag --generate-notes --title "Voltra ${TAG}")
+          args=(--verify-tag --notes-file "$RUNNER_TEMP/download-notes.md" --generate-notes --title "Voltra ${TAG}")
           if [[ "$TAG" == *-* ]]; then
             args+=(--prerelease --latest=false)
           fi

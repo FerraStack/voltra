@@ -131,6 +131,16 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose
           app/build/outputs/apk/release/app-release.apk
 
+      # Both are signed with the runner's throwaway debug key: neither may carry the release
+      # applicationId (CONTRIBUTING.md, "Debug builds").
+      - name: Check that no CI APK uses the release applicationId
+        run: |
+          for apk in app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/release/app-release.apk; do
+            package="$("$ANDROID_HOME/build-tools/36.0.0/aapt2" dump packagename "$apk")"
+            echo "$apk: $package"
+            [ "$package" = dev.voltra.debug ] || { echo "::error::$apk is $package, not dev.voltra.debug"; exit 1; }
+          done
+
       - name: Summarize APK sizes
         run: |
           debug_bytes=$(stat -c '%s' app/build/outputs/apk/debug/app-debug.apk)
