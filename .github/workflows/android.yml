@@ -88,17 +88,7 @@ jobs:
           path: ~/.m2/repository/org/robolectric
           key: robolectric-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts', '.github/scripts/prefetch-robolectric.sh') }}
 
-      # On a cache miss, fetch the runtime jars the tests ask for, so the test step does not have to. Their names
-      # come from the Robolectric version in the version catalog. On a hit this step is skipped: the key holds the
-      # catalog and the script, so a change of either misses it and fetches again.
-      - name: Prefetch the Robolectric runtime jars (retried)
-        if: steps.robolectric-cache.outputs.cache-hit != 'true'
-        # Best effort: a file that cannot be fetched in time is downloaded by Robolectric itself, as before.
-        continue-on-error: true
-        timeout-minutes: 10
-        run: bash .github/scripts/prefetch-robolectric.sh gradle/libs.versions.toml
-
-      # Only the two prefetch steps retry: this one resolves and downloads the plugins and libraries that the compile,
+      # Only the prefetch steps retry: this one resolves and downloads the plugins and libraries that the compile,
       # unit-test and APK tasks need, so a Maven Central error does not fail the run. It runs no test and
       # no lint, and it sleeps only between attempts.
       - name: Prefetch Gradle dependencies (retried)
@@ -123,6 +113,16 @@ jobs:
             fi
           done
           exit 1
+
+      # On a cache miss, fetch the runtime jars the tests ask for, so the test step does not have to. Their names
+      # are read from the Robolectric jar that the step above downloaded. On a hit this step is skipped: the key
+      # holds the version catalog and the script, so a change of either misses it and fetches again.
+      - name: Prefetch the Robolectric runtime jars (retried)
+        if: steps.robolectric-cache.outputs.cache-hit != 'true'
+        # Best effort: a file that cannot be fetched in time is downloaded by Robolectric itself, as before.
+        continue-on-error: true
+        timeout-minutes: 10
+        run: bash .github/scripts/prefetch-robolectric.sh gradle/libs.versions.toml
 
       # Tests and lint run exactly once; a failure here is a real failure.
       - name: Run unit tests and lint
@@ -228,16 +228,6 @@ jobs:
           path: ~/.m2/repository/org/robolectric
           key: robolectric-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts', '.github/scripts/prefetch-robolectric.sh') }}
 
-      # On a cache miss, fetch the runtime jars the tests ask for, so the test step does not have to. Their names
-      # come from the Robolectric version in the version catalog. On a hit this step is skipped: the key holds the
-      # catalog and the script, so a change of either misses it and fetches again.
-      - name: Prefetch the Robolectric runtime jars (retried)
-        if: steps.robolectric-cache.outputs.cache-hit != 'true'
-        # Best effort: a file that cannot be fetched in time is downloaded by Robolectric itself, as before.
-        continue-on-error: true
-        timeout-minutes: 10
-        run: bash .github/scripts/prefetch-robolectric.sh gradle/libs.versions.toml
-
       # The dependencies the render needs (the unit-test runtime classpath included, which the lint model resolves and
       # downloads in full) are fetched first, with retries, so a Maven Central error does not fail the
       # run; the render itself runs exactly once.
@@ -256,6 +246,16 @@ jobs:
             fi
           done
           exit 1
+
+      # On a cache miss, fetch the runtime jars the tests ask for, so the test step does not have to. Their names
+      # are read from the Robolectric jar that the step above downloaded. On a hit this step is skipped: the key
+      # holds the version catalog and the script, so a change of either misses it and fetches again.
+      - name: Prefetch the Robolectric runtime jars (retried)
+        if: steps.robolectric-cache.outputs.cache-hit != 'true'
+        # Best effort: a file that cannot be fetched in time is downloaded by Robolectric itself, as before.
+        continue-on-error: true
+        timeout-minutes: 10
+        run: bash .github/scripts/prefetch-robolectric.sh gradle/libs.versions.toml
 
       # Appearance, History & Data (idle, while a file is being read and while the import commits), the import preview
       # (backup and plain CSV), each dialog page by page until its last line has been shown whole (no written page has
@@ -343,16 +343,6 @@ jobs:
           path: ~/.m2/repository/org/robolectric
           key: robolectric-${{ hashFiles('head/gradle/libs.versions.toml', 'head/app/build.gradle.kts', 'head/.github/scripts/prefetch-robolectric.sh') }}
 
-      # On a cache miss, fetch the runtime jars the tests ask for, so the test step does not have to. Their names
-      # come from the Robolectric version in the version catalog. On a hit this step is skipped: the key holds the
-      # catalog and the script, so a change of either misses it and fetches again.
-      - name: Prefetch the Robolectric runtime jars (retried)
-        if: steps.robolectric-cache.outputs.cache-hit != 'true'
-        # Best effort: a file that cannot be fetched in time is downloaded by Robolectric itself, as before.
-        continue-on-error: true
-        timeout-minutes: 10
-        run: bash head/.github/scripts/prefetch-robolectric.sh head/gradle/libs.versions.toml
-
       # The dependencies of both revisions are fetched first, with retries, so a Maven Central error does not fail a
       # timing run; the timed runs themselves run exactly once.
       - name: Prefetch Gradle dependencies (retried)
@@ -372,6 +362,16 @@ jobs:
               sleep 30
             done
           done
+
+      # On a cache miss, fetch the runtime jars the tests ask for, so the test step does not have to. Their names
+      # are read from the Robolectric jar that the step above downloaded. On a hit this step is skipped: the key
+      # holds the version catalog and the script, so a change of either misses it and fetches again.
+      - name: Prefetch the Robolectric runtime jars (retried)
+        if: steps.robolectric-cache.outputs.cache-hit != 'true'
+        # Best effort: a file that cannot be fetched in time is downloaded by Robolectric itself, as before.
+        continue-on-error: true
+        timeout-minutes: 10
+        run: bash head/.github/scripts/prefetch-robolectric.sh head/gradle/libs.versions.toml
 
       # The same test file runs on both revisions, on this one runner, alternately (base, head, base, head, ...), so
       # machine noise hits both. Each run times 300 calls of HistoryStore.record on a full 20,000-row history, five

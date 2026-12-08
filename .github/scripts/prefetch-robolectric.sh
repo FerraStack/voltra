@@ -2,6 +2,7 @@
 # Fetches the Android runtime jars that Robolectric downloads at test time, with curl's own retries and a stall limit,
 # into ~/.m2 in the layout Robolectric reads. Their names are not written here: they are read from the SDK table inside
 # the Robolectric version that the version catalog names, so an upgrade needs no edit. Needs curl and javap.
+# That jar is taken from the Gradle cache when the build has already resolved it, and downloaded otherwise.
 #
 # Usage: prefetch-robolectric.sh <libs.versions.toml>
 #
@@ -40,9 +41,16 @@ version=$(sed -n 's/^robolectric *= *"\([^"]*\)".*/\1/p' "$catalog")
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-fetch "$maven/robolectric/$version/robolectric-$version.jar" "$work/robolectric.jar" ||
-    give_up "Could not fetch Robolectric $version"
-table=$(javap -c -p -constants -classpath "$work/robolectric.jar" org.robolectric.plugins.DefaultSdkProvider) ||
+modules=${GRADLE_USER_HOME:-$HOME/.gradle}/caches/modules-2/files-2.1
+jar=
+for cached in "$modules/org.robolectric/robolectric/$version"/*/"robolectric-$version.jar"; do
+    if [[ -s $cached ]]; then jar=$cached; fi
+done
+if [[ -z $jar ]]; then
+    jar=$work/robolectric.jar
+    fetch "$maven/robolectric/$version/robolectric-$version.jar" "$jar" || give_up "Could not fetch Robolectric $version"
+fi
+table=$(javap -c -p -constants -classpath "$jar" org.robolectric.plugins.DefaultSdkProvider) ||
     give_up "Could not read the SDK table of Robolectric $version"
 
 # Each SDK is built as DefaultSdk(apiLevel, androidVersion, buildNumber, codeName, javaVersion): the five constants

@@ -71,7 +71,8 @@ printf '[versions]\nrobolectric = "9.9"\n' >"$work/libs.toml"
 printf '[versions]\njunit = "4"\n' >"$work/no-version.toml"
 
 prefetch() { # catalog, repository
-    PATH="$work/bin:$PATH" ROBOLECTRIC_REPOSITORY="$2" bash "$here/prefetch-robolectric.sh" "$1" 2>&1
+    PATH="$work/bin:$PATH" GRADLE_USER_HOME="${GRADLE_HOME_UNDER_TEST:-$work/no-gradle}" ROBOLECTRIC_REPOSITORY="$2" \
+        bash "$here/prefetch-robolectric.sh" "$1" 2>&1
 }
 
 out=$(prefetch "$work/libs.toml" "$work/ok") || fail "prefetch failed: $out"
@@ -88,6 +89,14 @@ if out=$(prefetch "$work/no-version.toml" "$work/none"); then fail "a catalog wi
 
 if out=$(FAKE_CURL_FAIL=/robolectric/9.9/ prefetch "$work/libs.toml" "$work/nojar"); then fail "a missing Robolectric jar passed"; fi
 [[ $out == *'::warning::Could not fetch Robolectric 9.9'* ]] || fail "wrong message for a missing jar: $out"
+
+# With the jar in the Gradle cache the table is read from it, so a Maven Central that refuses that jar changes nothing.
+cached=$work/gradle/caches/modules-2/files-2.1/org.robolectric/robolectric/9.9/0123abc
+mkdir -p "$cached"
+echo jar >"$cached/robolectric-9.9.jar"
+out=$(GRADLE_HOME_UNDER_TEST="$work/gradle" FAKE_CURL_FAIL=/robolectric/9.9/ prefetch "$work/libs.toml" "$work/cached") ||
+    fail "the jar in the Gradle cache was not used: $out"
+[[ $(find "$work/cached" -type f | wc -l) -eq 8 ]] || fail "not all files were fetched with a cached jar: $out"
 
 out=$(FAKE_CURL_FAIL=-i7.pom.sha512 prefetch "$work/libs.toml" "$work/partial") || fail "one missing file failed the run"
 [[ $out == *'::warning::Could not prefetch android-all-instrumented-14-robolectric-10818077-i7.pom.sha512'* ]] ||
