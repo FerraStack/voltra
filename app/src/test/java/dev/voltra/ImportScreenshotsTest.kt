@@ -1,5 +1,10 @@
 package dev.voltra
 
+import android.content.Intent
+import android.os.BatteryManager
+import android.view.Gravity
+import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -9,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,11 +38,13 @@ import com.github.takahirom.roborazzi.captureScreenRoboImage
 import dev.voltra.ui.Formatters
 import dev.voltra.ui.ImportDialogs
 import dev.voltra.ui.NavDestination
+import dev.voltra.ui.PageAboveSnackbar
 import dev.voltra.ui.VoltraNavigationBar
 import dev.voltra.ui.VoltraUiState
 import dev.voltra.ui.importErrorText
 import dev.voltra.ui.importRefusedText
 import dev.voltra.ui.importSummaryText
+import dev.voltra.ui.screens.HealthScreen
 import dev.voltra.ui.theme.VoltraTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -73,7 +79,8 @@ import java.util.TimeZone
  * what tells a reader the body continues. The end of the body cannot always stop on a boundary (the scroll range ends
  * where the content ends), so that last position is checked for line coverage but not written as a frame; the same
  * dialogs are captured whole, with no scrolling and no cut line, on a screen tall enough for them. The result and error
- * messages the import shows are captured in the app's own chrome (Scaffold, snackbar host and navigation bar). The
+ * messages the import shows are captured in the app's own chrome (Scaffold, navigation bar and the page that ends
+ * above the snackbar), and the Health screen and the home-screen widget after an import from a real repository. The
  * theme chips are checked to lie inside the screen.
  */
 @RunWith(ParameterizedRobolectricTestRunner::class)
@@ -400,10 +407,11 @@ class ImportScreenshotsTest(
                     }
                     Scaffold(
                         containerColor = MaterialTheme.colorScheme.background,
-                        snackbarHost = { SnackbarHost(hostState) },
                         bottomBar = { VoltraNavigationBar(selected = NavDestination.SETTINGS, onSelect = {}) },
                     ) { padding ->
-                        Box(Modifier.padding(padding)) { SettingsScreenForTest(state = VoltraUiState()) }
+                        PageAboveSnackbar(hostState, Modifier.padding(padding)) { page ->
+                            Box(page) { SettingsScreenForTest(state = VoltraUiState()) }
+                        }
                     }
                 }
             }
@@ -419,6 +427,13 @@ class ImportScreenshotsTest(
             shown.assertIsDisplayed()
             val box = shown.fetchSemanticsNode().boundsInRoot
             assertTrue("$name lies inside the screen: $box of ${screenWidth}x$screenHeight", box.left >= 0f && box.right <= screenWidth && box.top >= 0f && box.bottom <= screenHeight)
+            // The Monitoring text, which the message used to cover, can be read whole above it.
+            val description = composeRule.onNodeWithText(string(R.string.settings_continuous_desc), useUnmergedTree = true)
+            description.performScrollTo()
+            composeRule.waitForIdle()
+            val monitoring = description.fetchSemanticsNode()
+            assertEquals("$name: the monitoring text is whole", monitoring.size.height.toFloat(), monitoring.boundsInRoot.height, 1f)
+            assertTrue("$name: the monitoring text lies above the message", monitoring.boundsInRoot.bottom <= box.top)
             frame(name)
         }
 
@@ -430,6 +445,116 @@ class ImportScreenshotsTest(
         assertTrue(
             importErrorText(app, BackupException(BackupError.PROVIDER_BUSY)) != importErrorText(app, BackupException(BackupError.READERS_BUSY)),
         )
+    }
+
+    /** One charge from 40 % to 80 % on a battery of [capacityMah], as the recorder would have stored it. */
+    private fun charge(start: Long, capacityMah: Int): List<Observation> = listOf(40, 60, 80).mapIndexed { index, level ->
+        Observation(
+            time = start + index * 30 * 60_000L,
+            level = level,
+            plugged = true,
+            charging = true,
+            // Microampere-hours at this level of a battery of that capacity.
+            counter = level * capacityMah * 10,
+            temperature = 25f,
+            screenOn = false,
+            plugType = 1,
+        )
+    }
+
+    /**
+     * What the Health screen and the widget say after an import, from a real repository and database: this phone's own
+     * charges measure 3600 mAh of 4000 (90 %), the imported old phone's 2800 mAh. The estimate stays this phone's; the
+     * capacity history shows both. On a phone with no charges of its own the estimate stays unknown after the import.
+     */
+    @Test
+    @Suppress("DEPRECATION")
+    fun capturesTheHealthScreenAndTheWidgetAfterAnImport() {
+        launch()
+        val app = RuntimeEnvironment.getApplication()
+        val day = HistoryStore.DAY_MS
+        val dbName = "import-health-frames-$suffix.db"
+        app.deleteDatabase(dbName)
+        app.sendStickyBroadcast(
+            Intent(Intent.ACTION_BATTERY_CHANGED)
+                .putExtra(BatteryManager.EXTRA_LEVEL, 70)
+                .putExtra(BatteryManager.EXTRA_SCALE, 100),
+        )
+        val store = HistoryStore(app, dbName)
+        val repository = BatteryRepository(app, store, ownsStore = true, clock = { now })
+        try {
+            val oldPhone = charge(now - 5 * day, 2800) + charge(now - 4 * day, 2800)
+            val backup = BackupContents(1, HistoryStore.SCHEMA_VERSION, "1.0.0", now, 30, oldPhone)
+
+            // A new phone: nothing of its own yet.
+            repository.clear()
+            repository.setDesign(4000)
+            assertEquals(6, repository.importHistory(backup, now = now).stored)
+            val restored = repository.snapshot(record = false)
+            assertEquals("a restored history does not decide the estimate", null, restored.estimates.healthPercent)
+
+            // A phone with its own charges, then the same import.
+            repository.clear()
+            repository.setDesign(4000)
+            for (row in charge(now - 2 * day, 3600) + charge(now - day, 3600)) {
+                store.writableDatabase.execSQL(
+                    "INSERT INTO samples(time,level,plugged,charging,counter,temperature,plug_type) VALUES (?,?,1,1,?,?,1)",
+                    arrayOf<Any>(row.time, row.level, row.counter!!, row.temperature!!),
+                )
+            }
+            assertEquals(6, repository.importHistory(backup, now = now).stored)
+            // The import dropped the cached estimate; this is the value the widget computes next.
+            val widgetHealth = repository.cachedHealthPercent()
+            assertEquals(90, widgetHealth)
+            val merged = repository.snapshot(record = false)
+            assertEquals(90, merged.estimates.healthPercent)
+            assertEquals("both phones' charges are in the history", 4, merged.sessions.count { it.capacity != null })
+
+            var shown by mutableStateOf(merged)
+            scenario!!.onActivity { activity ->
+                activity.setContent {
+                    VoltraTheme(darkTheme = dark) {
+                        Scaffold(
+                            containerColor = MaterialTheme.colorScheme.background,
+                            bottomBar = { VoltraNavigationBar(selected = NavDestination.HEALTH, onSelect = {}) },
+                        ) { padding ->
+                            HealthScreen(
+                                state = VoltraUiState(designCapacity = 4000),
+                                snapshot = shown,
+                                onOpenSettings = {},
+                                modifier = Modifier.padding(padding),
+                            )
+                        }
+                    }
+                }
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText(string(R.string.format_percent, 90)).assertIsDisplayed()
+            frame("15-health-after-import")
+            composeRule.onNodeWithText(string(R.string.capacity_chart_range, 2800, 3600, 4)).performScrollTo().assertIsDisplayed()
+            frame("16-health-capacity-history-after-import")
+            shown = restored
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText(string(R.string.health_of_design_capacity)).performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithText(string(R.string.format_percent, 90)).assertDoesNotExist()
+            frame("17-health-restored-on-a-new-phone")
+
+            scenario!!.onActivity { activity ->
+                val host = FrameLayout(activity)
+                val widget = BatteryWidget.buildViews(activity, merged.reading, heightDp = 110) { widgetHealth }
+                    .apply(activity, host)
+                val density = activity.resources.displayMetrics.density
+                host.addView(widget, FrameLayout.LayoutParams((180 * density).toInt(), (110 * density).toInt(), Gravity.CENTER))
+                activity.setContentView(host)
+                val detail = widget.findViewById<TextView>(R.id.widget_detail).text.toString()
+                assertTrue(detail, detail.contains(string(R.string.widget_health_label, 90)))
+            }
+            frame("18-widget-after-import")
+        } finally {
+            repository.clear()
+            repository.close()
+            app.deleteDatabase(dbName)
+        }
     }
 
     companion object {
