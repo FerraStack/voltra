@@ -119,6 +119,20 @@ if grep -Eiq 'no shell command|not found|exception|usage' "$grant_log"; then
     exit 1
 fi
 
+# The screen behind the import summary takes neither the system's touches nor its keys. A 360x800 phone in English.
+adb shell wm size 360x800
+adb shell cmd locale set-app-locales dev.voltra --user 0 --locales en
+adb shell cmd uimode night no
+adb shell settings put system font_scale 1.0
+log="$output/modality.log"
+echo "::group::modality"
+timeout 240 adb shell am instrument -w -e class dev.voltra.ImportDialogModalityTest -e modality 1 \
+    dev.voltra.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
+adb exec-out run-as dev.voltra tar -C files -cf - ui-audit/modality | tar -xf - -C "$output"
+grep -Fq 'OK (2 tests)' "$log"
+test "$(find "$output/ui-audit/modality" -name '*.png' | wc -l)" -eq 4
+echo "::endgroup::"
+
 # The four viewports are the whole matrix; a manual run may name fewer in AUDIT_VIEWPORTS to look at one of them.
 viewports=${AUDIT_VIEWPORTS:-360x800 540x900 720x960 800x360}
 if [[ $viewports == none ]]; then viewports=; fi
@@ -185,7 +199,7 @@ for language in en ru; do
             dev.voltra.debug.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
         adb exec-out run-as dev.voltra.debug tar -C files -cf - "ui-audit/$name" | tar -xf - -C "$output"
         grep -Fq 'OK (1 test)' "$log"
-        test "$(find "$output/ui-audit/$name" -name '*.png' | wc -l)" -eq 16
+        test "$(find "$output/ui-audit/$name" -name '*.png' | wc -l)" -eq 18
         echo "::endgroup::"
     done
 done
