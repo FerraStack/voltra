@@ -28,8 +28,13 @@ Android 7.0 or newer · free and open source (Apache-2.0)
 
 ### ⬇️ [Get the latest release](https://github.com/FerraStack/voltra/releases/latest)
 
-Take the file named `voltra-<version>.apk`. It runs on **Android 7.0 or newer**, on ARM and x86 devices.
-The `.aab` file beside it is an app-store bundle and can't be installed directly.
+**On a phone, download `voltra-<version>.apk`.** This one file covers arm64-v8a phones, as well as
+32-bit ARM and x86 devices such as emulators and Chromebooks. It needs **Android 7.0 or newer**.
+
+| Other release files | What they are |
+|---|---|
+| `voltra-<version>.aab` | App-store bundle; **not installable** on a device |
+| `SHA256SUMS` | Checksums, see [Verify your download](#verify-your-download) |
 
 ### Install
 
@@ -40,8 +45,9 @@ The `.aab` file beside it is an app-store bundle and can't be installed directly
 
 ### Update
 
-Download the newer APK and install it over the app you have; don't uninstall first. Android
-accepts an update only when it is signed with the same certificate as the installed app.
+To update, install the new APK over the old one. If Android says the package conflicts with an
+existing one, you have a non-release (development) build installed — uninstall it first; in-app
+data is lost.
 
 ### Verify your download
 
