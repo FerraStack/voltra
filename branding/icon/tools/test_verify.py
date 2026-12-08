@@ -523,12 +523,40 @@ class Svg2Vd(Scratch):
         proc = subprocess.run(["sh", os.path.join(TOOLS, "build.sh")], capture_output=True, text=True,
                               env=dict(os.environ, RES=out, PYTHONDONTWRITEBYTECODE="1"))
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        for layer in ("background", "foreground", "monochrome"):
-            with self.subTest(layer=layer):
-                name = f"ic_launcher_{layer}.xml"
+        for name in ("ic_launcher_background.xml", "ic_launcher_foreground.xml",
+                     "ic_launcher_monochrome.xml", "ic_stat_voltra.xml"):
+            with self.subTest(name=name):
                 with open(os.path.join(out, "drawable", name), "rb") as new, \
                         open(os.path.join(RES, "drawable", name), "rb") as old:
                     self.assertEqual(new.read(), old.read())
+
+    def test_notification_icon_is_the_monochrome_mark_scaled(self):
+        """No new art: every point, radius and stroke width of ic_stat_voltra.svg is the
+        monochrome layer's, scaled by 0.37 and centred on the 24 x 24 canvas."""
+        def shapes(name):
+            with open(os.path.join(self.MASTERS, name), encoding="utf-8") as fh:
+                text = fh.read()
+            return [(re.findall(r"[A-Z]", d), [float(v) for v in re.findall(r"[\d.]+", d)], float(w))
+                    for d, w in re.findall(r'<path d="([^"]+)"[^>]*?stroke-width="([^"]+)"', text)]
+
+        mark, icon = shapes("ic_launcher_monochrome.svg"), shapes("ic_stat_voltra.svg")
+        self.assertEqual([c for c, _, _ in icon], [c for c, _, _ in mark])
+        scale = 0.37
+        # Centre of the mark's painted bounds (ring and its round caps) on the 108 canvas.
+        centre = (54.0, 50.9038)
+        for (commands, source, width), (_, scaled, new_width) in zip(mark, icon):
+            expected, values = [], iter(source)
+            for command in commands:
+                if command == "A":  # rx, ry scale; rotation and the two flags do not
+                    rx, ry, rotation, large, sweep = (next(values) for _ in range(5))
+                    expected += [rx * scale, ry * scale, rotation, large, sweep]
+                if command != "Z":
+                    x, y = next(values), next(values)
+                    expected += [12 + (x - centre[0]) * scale, 12 + (y - centre[1]) * scale]
+            self.assertEqual(len(scaled), len(expected))
+            for got, want in zip(scaled, expected):
+                self.assertAlmostEqual(got, want, delta=0.001)
+            self.assertAlmostEqual(new_width, width * scale, delta=0.001)
 
     def test_plain_rect_and_path_convert(self):
         proc, dst = self.convert(self.svg('<rect x="0" y="0" width="108" height="108" fill="#112233"/>'
