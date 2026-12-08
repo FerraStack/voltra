@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: 9d5eb79
+          ref: 9d5eb79ea03f15f7878dc1d7b51270b354ec9dcc
           path: base
           persist-credentials: false
       - uses: actions/setup-java@v4
