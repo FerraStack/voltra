@@ -30,7 +30,7 @@ class ThemeContrastTest {
         return (hi + 0.05) / (lo + 0.05)
     }
 
-    private fun check(name: String, scheme: ColorScheme) {
+    private fun check(name: String, scheme: ColorScheme, extended: VoltraExtendedColors) {
         val text = listOf(
             "onBackground/background" to (scheme.onBackground to scheme.background),
             "chart value on readout" to (scheme.onSurface to scheme.surfaceContainerHigh),
@@ -43,6 +43,16 @@ class ThemeContrastTest {
             "onPrimaryContainer/primaryContainer" to (scheme.onPrimaryContainer to scheme.primaryContainer),
             "error/surfaceContainer" to (scheme.error to scheme.surfaceContainer),
             "onErrorContainer/errorContainer" to (scheme.onErrorContainer to scheme.errorContainer),
+            "selected nav label" to (scheme.onSurface to scheme.surfaceContainerLow),
+            "unselected nav label" to (scheme.onSurfaceVariant to scheme.surfaceContainerLow),
+            "dialog button" to (scheme.primary to scheme.surfaceContainerHigh),
+            "dialog delete" to (scheme.error to scheme.surfaceContainerHigh),
+            "onPrimary/primary" to (scheme.onPrimary to scheme.primary),
+            "selected chip label" to (scheme.onSecondaryContainer to scheme.secondaryContainer),
+            "status badge" to (extended.badgeContent to extended.badgeContainer),
+            "warning/surfaceContainer" to (extended.warning to scheme.surfaceContainer),
+            "snackbar message" to (scheme.inverseOnSurface to scheme.inverseSurface),
+            "snackbar action" to (scheme.inversePrimary to scheme.inverseSurface),
         )
         for ((pair, colors) in text) {
             val ratio = contrast(colors.first, colors.second)
@@ -51,6 +61,15 @@ class ThemeContrastTest {
         val graphics = listOf(
             "outline/surfaceContainer" to (scheme.outline to scheme.surfaceContainer),
             "outline/background" to (scheme.outline to scheme.background),
+            "switch thumb off/track" to (scheme.outline to scheme.surfaceContainerHighest),
+            "gauge arc, slider, switch on" to (scheme.primary to scheme.surfaceContainer),
+            "gauge arc/track" to (scheme.primary to extended.gaugeTrack),
+            "slider active/inactive track" to (scheme.primary to scheme.secondaryContainer),
+            "selected nav icon" to (scheme.onPrimaryContainer to scheme.primaryContainer),
+            "level line" to (extended.chartLevel to scheme.surfaceContainer),
+            "temperature line" to (extended.chartTemperature to scheme.surfaceContainer),
+            "current line" to (extended.chartCurrent to scheme.surfaceContainer),
+            "voltage line" to (extended.chartVoltage to scheme.surfaceContainer),
         )
         for ((pair, colors) in graphics) {
             val ratio = contrast(colors.first, colors.second)
@@ -59,8 +78,8 @@ class ThemeContrastTest {
     }
 
     @Test
-    fun darkSchemeMeetsContrastFloors() = check("dark", VoltraDarkColorScheme)
+    fun darkSchemeMeetsContrastFloors() = check("dark", VoltraDarkColorScheme, DarkExtendedColors)
 
     @Test
-    fun lightSchemeMeetsContrastFloors() = check("light", VoltraLightColorScheme)
+    fun lightSchemeMeetsContrastFloors() = check("light", VoltraLightColorScheme, LightExtendedColors)
 }

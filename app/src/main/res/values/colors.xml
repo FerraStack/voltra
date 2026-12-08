@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Window background shown before Compose draws; mirrors VoltraLightColorScheme.background. -->
-    <color name="window_background">#F4F7F3</color>
+    <color name="window_background">#F7F9EA</color>
 
     <!-- Home-screen widget palette: Ember Glow (branding/icon/README.md). The widget keeps one dark card in every system theme. -->
     <color name="widget_surface">#1F2D0B</color> <!-- tile olive -->
