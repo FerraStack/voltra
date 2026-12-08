@@ -135,6 +135,14 @@ class TmpEmberFramesTest {
             SystemClock.sleep(5_000)
             screenshot(out, "statusbar-voltra")
             shade(out, "shade-voltra")
+            // The app group's expand chevron on the 1080x2400 emulator this capture runs on.
+            shell("cmd statusbar expand-notifications")
+            SystemClock.sleep(3_000)
+            shell("input tap 945 642")
+            SystemClock.sleep(3_000)
+            screenshot(out, "expanded-voltra")
+            shell("cmd statusbar collapse")
+            SystemClock.sleep(2_000)
 
             LowBatteryAlert.setThreshold(target, 20)
             LowBatteryAlert.setEnabled(target, true)
