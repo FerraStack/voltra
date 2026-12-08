@@ -17,6 +17,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.StringReader
+import java.io.StringWriter
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -30,6 +32,7 @@ import java.util.concurrent.atomic.AtomicReference
 class HistoryEvictionTest {
     private lateinit var context: Application
     private val dbName = "history-eviction-unit-test.db"
+    private val otherDbName = "history-eviction-unit-test-other.db"
     private val now = 1_800_000_000_000L
     private val day = HistoryStore.DAY_MS
     private val minute = 60_000L
@@ -38,11 +41,13 @@ class HistoryEvictionTest {
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         context.deleteDatabase(dbName)
+        context.deleteDatabase(otherDbName)
     }
 
     @After
     fun tearDown() {
         context.deleteDatabase(dbName)
+        context.deleteDatabase(otherDbName)
     }
 
     private fun obs(time: Long, level: Int) =
@@ -493,8 +498,23 @@ class HistoryEvictionTest {
 
     // --- version 10: the schema of version 9, which a version-9 build must not open --------------------------------
 
-    /** A file as a version-9 development build left it, with rows of two merges (bare merge numbers in `imported`). */
-    private fun writeVersionNineDatabase() {
+    /** One row of a version-9 file: [imported] is a bare number (0: recorded here), [local] the origin tag. */
+    private class V9Row(val time: Long, val level: Int, val imported: Long, val local: Int = if (imported == 0L) 1 else 0)
+
+    /** Rows of two merges, between two rows the device recorded. */
+    private fun twoMergeRows() = listOf(
+        V9Row(now - 6 * day, 41, 0),
+        V9Row(now - 5 * day, 42, 1),
+        V9Row(now - 4 * day, 43, 1, local = -1),
+        V9Row(now - 3 * day, 44, 2),
+        V9Row(now - 2 * day, 45, 0),
+    )
+
+    /** [count] rows the device recorded itself (level 5), one a minute from twenty days ago. */
+    private fun v9LocalRows(count: Int) = List(count) { V9Row(now - 20 * day + it * minute, 5, 0) }
+
+    /** A file as a version-9 development build left it, holding [rows] in this insertion order. */
+    private fun writeVersionNineDatabase(rows: List<V9Row> = twoMergeRows()) {
         val path = context.getDatabasePath(dbName)
         path.parentFile?.mkdirs()
         SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
@@ -509,16 +529,21 @@ class HistoryEvictionTest {
             db.execSQL("CREATE INDEX samples_local ON samples(local, id)")
             db.execSQL("CREATE TABLE history_settings (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
             db.execSQL("INSERT INTO history_settings(key, value) VALUES ('retention_days', 90)")
-            listOf(
-                Triple(41, 0, 1),
-                Triple(42, 1, 0),
-                Triple(43, 1, -1),
-                Triple(44, 2, 0),
-                Triple(45, 0, 1),
-            ).forEachIndexed { index, (level, imported, local) ->
-                db.execSQL(
-                    "INSERT INTO samples(time,level,plugged,charging,imported,local) VALUES (${now - (6 - index) * day},$level,0,0,$imported,$local)",
-                )
+            db.beginTransaction()
+            try {
+                db.compileStatement("INSERT INTO samples(time,level,plugged,charging,imported,local) VALUES (?,?,0,0,?,?)")
+                    .use { statement ->
+                        for (row in rows) {
+                            statement.bindLong(1, row.time)
+                            statement.bindLong(2, row.level.toLong())
+                            statement.bindLong(3, row.imported)
+                            statement.bindLong(4, row.local.toLong())
+                            statement.executeInsert()
+                        }
+                    }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
             }
             db.version = 9
         }
@@ -573,6 +598,152 @@ class HistoryEvictionTest {
         HistoryStore(context, dbName).use { store ->
             assertEquals(10, store.readableDatabase.version)
             assertEquals(rows, dump(store.readableDatabase, "SELECT * FROM samples ORDER BY id"))
+        }
+    }
+
+    // --- bare numbers of 100,000 and more are numbers of their own, not ranked values ------------------------------
+
+    /**
+     * A version-9 build that numbered every source could pass 100,000: here two sources hold 100001 and 100002, both
+     * with origin 0, next to each other. They stay two sources in the sessions, in the backup written from the upgraded
+     * database, and on the phone that merges that backup.
+     */
+    @Test
+    fun largeBareNumbersOfAVersionNineDatabaseStayTwoSourcesInSessionsAndTheExport() {
+        val t0 = now - 4 * 60 * minute
+        writeVersionNineDatabase(
+            listOf(
+                V9Row(t0, 85, 0),
+                V9Row(t0 + 10 * minute, 80, 100_001),
+                V9Row(t0 + 20 * minute, 79, 100_001),
+                V9Row(t0 + 30 * minute, 78, 100_002),
+                V9Row(t0 + 40 * minute, 77, 100_002),
+                V9Row(t0 + 50 * minute, 76, 0),
+            ),
+        )
+        val store = HistoryStore(context, dbName)
+        val repository = BatteryRepository(context, store, ownsStore = true)
+        val backup = try {
+            assertEquals(HistoryStore.DB_VERSION, store.readableDatabase.version)
+            val stored = store.storedRows()
+            assertEquals("by time alone it is all one session", 1, Sessions.group(stored.observations).size)
+            assertEquals(listOf(1, 2, 2, 1), stored.sessions().map { it.sampleCount })
+            assertEquals(stored.sources[1], stored.sources[2])
+            assertEquals(stored.sources[3], stored.sources[4])
+            assertTrue("100001 and 100002 are two sources", stored.sources[2] != stored.sources[3])
+            assertEquals(listOf(85, 76), stored.localObservations.map { it.level })
+            val sessionsCsv = StringWriter().also { CsvExport.writeSessions(it, repository.sessions()) }.toString()
+            assertEquals("a header and one line per session", 5, sessionsCsv.trimEnd().lines().size)
+            StringWriter().also { HistoryBackup.write(it, repository.backupContents("test", now)) }.toString()
+        } finally {
+            repository.close()
+        }
+
+        assertTrue(backup, backup.contains("#source_runs=0:1,1:2,2:2,0:1\n"))
+        val parsed = HistoryBackup.read(StringReader(backup))
+        assertEquals(listOf(0, 1, 1, 2, 2, 0), parsed.sources)
+        HistoryStore(context, otherDbName).use { newPhone ->
+            assertEquals(6, newPhone.importSamples(parsed.samples, parsed.retentionDays, now, sources = parsed.sources).stored)
+            assertEquals(listOf(1, 2, 2, 1), newPhone.storedRows().sessions().map { it.sampleCount })
+        }
+    }
+
+    /**
+     * At the cap after the upgrade: a new merge goes first (its oldest sample first), although its samples are newer
+     * than the stored ones; then the large bare numbers, highest first; the rows the device recorded go last.
+     */
+    @Test
+    fun aMergeAfterLargeBareNumbersIsEvictedAheadOfThemAndTheyAheadOfLocalRows() {
+        writeVersionNineDatabase(
+            v9LocalRows(19_995) + listOf(
+                V9Row(now - 4 * day, 61, 100_001),
+                V9Row(now - 3 * day, 62, 100_002),
+            ),
+        )
+        val older = obs(now - 2 * day, 71)
+        val newer = obs(now - day, 72)
+        HistoryStore(context, dbName).use { store ->
+            // The file lists the newer sample first.
+            assertEquals(2, store.importSamples(listOf(newer, older), 90, now, sources = listOf(0, 1)).stored)
+            val first = HistoryStore.MERGE_BASE + 100_003 * HistoryStore.MERGE_STRIDE
+            assertEquals(
+                "the next merge number, ranked above the base; the bare numbers are untouched",
+                listOf(100_001L, 100_002L, first + 1, first + 2),
+                dump(store.readableDatabase, "SELECT imported FROM samples WHERE imported > 0 ORDER BY id")
+                    .map { it.single()!!.toLong() },
+            )
+            val sources = store.storedRows().sources
+            assertEquals("four rows of four sources", 4, sources.takeLast(4).toSet().size)
+        }
+        // The order is in the database: a new process evicts the same way.
+        HistoryStore(context, dbName).use { store ->
+            val local = store.observations().filter { it.level == 5 }
+            assertEquals(19_995, local.size)
+            fun importedLevels() = store.observations().map { it.level }.filter { it > 60 }.sorted()
+            store.record(reading(now, 50)) // fills the table
+            assertEquals(listOf(61, 62, 71, 72), importedLevels())
+            listOf(listOf(61, 62, 72), listOf(61, 62), listOf(61), emptyList()).forEachIndexed { save, remaining ->
+                store.record(reading(now + (save + 1) * 10 * minute, 50 + (save + 1) % 2))
+                assertEquals("save $save", remaining, importedLevels())
+                assertEquals("save $save: no local row went", local, store.observations().filter { it.level == 5 })
+            }
+            // Only with every merged row gone does the oldest local row go.
+            store.record(reading(now + 50 * minute, 51))
+            assertEquals(local.drop(1), store.observations().filter { it.level == 5 })
+            assertEquals(HistoryStore.MAX_SAMPLES, store.observations().size)
+        }
+    }
+
+    /**
+     * Bare numbers go highest first and insertion order breaks ties within one number: rows stored 1st, 2nd, 3rd with
+     * numbers 1, 2, 2 go 2nd, 3rd, 1st, whatever their sample times say.
+     */
+    @Test
+    fun bareNumbersGoHighestFirstAndInsertionOrderBreaksTiesWithinOne() {
+        writeVersionNineDatabase(
+            listOf(
+                V9Row(now - 5 * day, 41, 1),
+                V9Row(now - 3 * day, 42, 2), // newer than the next row, stored before it, so it goes first
+                V9Row(now - 4 * day, 43, 2),
+            ) + v9LocalRows(19_997),
+        )
+        HistoryStore(context, dbName).use { store ->
+            listOf(listOf(41, 43), listOf(41), emptyList<Int>()).forEachIndexed { save, remaining ->
+                store.record(reading(now + save * 10 * minute, 50 + save % 2))
+                assertEquals("save $save", remaining, store.observations().map { it.level }.filter { it in 41..43 })
+            }
+            assertEquals(19_997, store.observations().count { it.level == 5 })
+        }
+    }
+
+    /** The largest number a version-9 build could store (it counted in an `Int`) is still below every ranked value. */
+    @Test
+    fun aMergeAfterTheLargestBareNumberStaysAboveItAndReadsBack() {
+        val largest = Int.MAX_VALUE.toLong()
+        writeVersionNineDatabase(listOf(V9Row(now - 3 * day, 61, largest)))
+        HistoryStore(context, dbName).use { store ->
+            // One discharge by time and level; only the source keeps the two rows apart.
+            assertEquals(1, store.importSamples(listOf(obs(now - 3 * day + minute, 60)), 90, now).stored)
+            val ranked = HistoryStore.MERGE_BASE + (largest + 1) * HistoryStore.MERGE_STRIDE + 1
+            val values = dump(store.readableDatabase, "SELECT imported FROM samples ORDER BY imported DESC, id ASC")
+                .map { it.single()!!.toLong() }
+            assertEquals("no overflow, and the new row is evicted first", listOf(ranked, largest), values)
+            assertEquals(largest + 1, HistoryStore.mergeNumber(ranked))
+            assertEquals(largest, HistoryStore.mergeNumber(largest))
+            assertEquals(listOf(1, 1), store.storedRows().sessions().map { it.sampleCount })
+        }
+    }
+
+    @Test
+    fun everyBareValueIsItsOwnMergeNumberAndARankedValueNamesItsMerge() {
+        for (bare in listOf(0L, 1L, 99_999L, 100_000L, 100_001L, 100_002L, Int.MAX_VALUE.toLong(), HistoryStore.MERGE_BASE - 1)) {
+            assertEquals("bare $bare", bare, HistoryStore.mergeNumber(bare))
+        }
+        for (merge in listOf(1L, 2L, 100_003L)) {
+            for (rank in listOf(1L, ImportPlanner.CAPACITY.toLong(), HistoryStore.MERGE_STRIDE - 1)) {
+                val value = HistoryStore.MERGE_BASE + merge * HistoryStore.MERGE_STRIDE + rank
+                assertEquals("merge $merge rank $rank", merge, HistoryStore.mergeNumber(value))
+            }
         }
     }
 

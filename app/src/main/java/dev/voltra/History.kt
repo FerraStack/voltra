@@ -456,9 +456,10 @@ class HistoryStore(
                 // source the file gave its rows): rows the device recorded itself are 0 and go last, and rows an
                 // earlier merge added go after the rows the current merge added. So no merge can push a row that was
                 // already stored out earlier than it would have gone without that merge. `imported` is only this
-                // priority, highest first (see [MERGE_STRIDE]); which source of a file a row came from is the separate
-                // `local` origin tag. The lookup is served by [EVICTION_INDEX_SQL]: with nothing imported this is the
-                // base behaviour (lowest id first) at the cost of one index probe.
+                // priority, highest first (see [MERGE_STRIDE]; the bare numbers of a version-9 development build go
+                // highest number first, insertion order within one number); which source of a file a row came from is
+                // the separate `local` origin tag. The lookup is served by [EVICTION_INDEX_SQL]: with nothing imported
+                // this is the base behaviour (lowest id first) at the cost of one index probe.
                 val excess = DatabaseUtils.queryNumEntries(db, "samples") - MAX_SAMPLES
                 if (excess > 0) {
                     db.execSQL(
@@ -497,8 +498,9 @@ class HistoryStore(
      * row a merge added; see [record]'s cap eviction), whether this device recorded it itself, and which source of a
      * merge added it. The source is the merge ([mergeNumber] of the rank) together with the `local` tag:
      * [LOCAL_ORIGIN] for a row this device recorded, otherwise `-n` for the n-th source (0-based) of the file that
-     * added the row. A database an earlier build merged into has 0 in every imported row, and its sources were
-     * numbered as merges of their own, so rows of two of its sources still differ by merge number.
+     * added the row. A version-9 development build could write 0 in every imported row and number each source as a
+     * merge of its own; such a bare number is below [MERGE_BASE] and is read as it stands, however large it is, so
+     * rows of two of those sources still differ by merge number.
      */
     private fun readRows(db: SQLiteDatabase): RowSet {
         val result = mutableListOf<Observation>()
@@ -597,7 +599,9 @@ class HistoryStore(
                 .sortedWith(compareBy<Int>({ plan.samples[it].time }, { it }))
             check(oldestFirst.size < MERGE_STRIDE)
             val rankAt = HashMap<Int, Long>()
-            oldestFirst.forEachIndexed { age, index -> rankAt[index] = merge * MERGE_STRIDE + (oldestFirst.size - age) }
+            oldestFirst.forEachIndexed { age, index ->
+                rankAt[index] = MERGE_BASE + merge * MERGE_STRIDE + (oldestFirst.size - age)
+            }
             val sourceNumber = HashMap<Int, Int>()
             var nextExisting = 0
             val rows = plan.fileSources.mapIndexed { index, source ->
@@ -685,16 +689,24 @@ class HistoryStore(
         const val DB_VERSION = 10
 
         /**
+         * Where the ranked `imported` values start. Every value below it is a bare merge number (0: recorded here), as
+         * databases written before version 10 hold: those builds computed the number in a 32-bit `Int`, so none is
+         * above [Int.MAX_VALUE], far below this. The two ranges cannot collide, and every ranked value is above every
+         * bare one, so a later merge is always evicted ahead of what such a build stored. A `Long` has room above the
+         * base for more than 9 * 10^13 merge numbers of [MERGE_STRIDE] values each.
+         */
+        const val MERGE_BASE = 1_000_000_000_000_000L
+
+        /**
          * The span of `imported` values that belongs to one merge. A row the n-th merge added holds
-         * `n * MERGE_STRIDE + rank`, where the rank counts from 1 for the merge's newest sample up to its oldest, so
-         * "highest value first" evicts the newest merge first and the oldest sample first within it. A value below the
-         * stride is a bare merge number (0: recorded here), which is what databases written before version 10 hold.
+         * `MERGE_BASE + n * MERGE_STRIDE + rank`, where the rank counts from 1 for the merge's newest sample up to its
+         * oldest, so "highest value first" evicts the newest merge first and the oldest sample first within it.
          */
         const val MERGE_STRIDE = 100_000L
 
         /** The number of the merge that wrote this `imported` value; 0 for a row no merge added. */
         fun mergeNumber(evictionRank: Long): Long =
-            if (evictionRank < MERGE_STRIDE) evictionRank else evictionRank / MERGE_STRIDE
+            if (evictionRank < MERGE_BASE) evictionRank else (evictionRank - MERGE_BASE) / MERGE_STRIDE
 
         const val EVICTION_INDEX_SQL = "CREATE INDEX samples_evict ON samples(imported DESC, id ASC)"
         const val LOCAL_INDEX_SQL = "CREATE INDEX samples_local ON samples(local, id)"
