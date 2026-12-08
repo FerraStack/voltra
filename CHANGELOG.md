@@ -22,6 +22,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 - New Ember Glow launcher icon (a charge ring with a bolt), including the themed monochrome variant.
+- The monitoring and charge-limit notifications use the Ember Glow mark (charge ring and bolt) as their status bar icon.
+- The home-screen widget uses the Ember Glow colours: a deep olive card with lime and light-lime text, in both system themes. Layout and content are unchanged.
 - System Back on Health, History or Settings returns to Overview instead of leaving the app, and each tab keeps its scroll position.
 - A failed first battery reading shows an error with Retry instead of an endless spinner.
 - In Settings, a whole switch row is tappable, and sliders and section headings are named for screen readers.

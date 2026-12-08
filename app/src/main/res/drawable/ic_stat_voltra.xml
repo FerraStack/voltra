@@ -1,10 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from branding/icon/ic_stat_voltra.svg by branding/icon/tools/build.sh; edit the SVG, not this file. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M13.5,2L5,13.5h6L9.5,22L19,10.5h-6L13.5,2z" />
+        android:pathData="M5.081,19.695 A9.25,9.25 0 1 1 18.919,19.695"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="3.515"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M13.48,8.706 L8.67,13.886 L11.63,13.886 L10.52,17.586 L15.33,12.036 L12.37,12.036 Z"
+        android:fillColor="#FFFFFFFF"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.295"
+        android:strokeLineJoin="round" />
 </vector>

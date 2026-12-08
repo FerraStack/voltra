@@ -33,7 +33,7 @@ circle. They are derived from the layers by hand, so when a layer changes, chang
 `verify.sh` does not read them.
 
 ```
-branding/icon/tools/build.sh    # SVG layers -> VectorDrawables (python3)
+branding/icon/tools/build.sh    # SVG layers and notification icon -> VectorDrawables (python3)
 branding/icon/tools/verify.sh   # (no arguments) VectorDrawables -> SVG -> PNG, compared with icon-512.png
 ```
 
@@ -63,3 +63,30 @@ unreadable or the comparison gives no numeric result.
 ```
 python3 -I branding/icon/tools/test_verify.py   # probes: hostile variants must be rejected
 ```
+
+## Notification icon
+
+`ic_stat_voltra.svg` is the monochrome layer in white on a transparent 24 x 24 canvas, and
+`build.sh` turns it into `app/src/main/res/drawable/ic_stat_voltra.xml` (24 dp). It is not new
+art: every coordinate, radius and stroke width is the monochrome layer's, scaled by 0.37 and
+centred on the mark's painted bounds, so the ring is 22 dp wide with 1 dp of margin at each side.
+Nothing is thickened: the ring stroke comes out at 3.5 dp (2.3 px at 16 dp on a 1x screen) and the
+bolt stays clear of the ring. `test_verify.py` holds the two files to that transform; change the
+monochrome layer and this file together. `verify.sh` does not read it.
+
+The alert icons `ic_stat_low_battery.xml` and `ic_stat_temp.xml` are not derived from the mark:
+they are solid white symbols that say what the alert is about.
+
+## Home-screen widget colours
+
+The widget card (`app/src/main/res/values/colors.xml`) uses the tile's colours in both system
+themes. Contrast on the card colour `#1F2D0B`:
+
+| Colour | Use | Contrast |
+| --- | --- | ---: |
+| `#B8F03C` (tile lime) | wordmark | 10.82:1 |
+| `#F6FFA8` (light end of the mark's gradient) | battery level | 13.76:1 |
+| `#ABB671` (65 % of `#F6FFA8` over `#1F2D0B`) | detail line | 6.72:1 |
+| `#3B5014` (18 % of `#B8F03C` over `#1F2D0B`) | card outline, decorative | 1.63:1 |
+
+`WidgetContrastTest` holds the three text colours to 4.5:1 or better.
