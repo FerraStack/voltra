@@ -3,6 +3,10 @@ package dev.voltra.ui.screens
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -24,18 +28,24 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -256,11 +266,9 @@ fun SettingsScreen(
                     onCheckedChange = onToggleChargeAlert,
                 )
                 if (state.chargeAlertEnabled) {
-                    Slider(
-                        modifier = Modifier.thresholdSemantics(
-                            stringResource(R.string.settings_charge_alert_threshold),
-                            stringResource(R.string.format_percent, state.chargeAlertThreshold),
-                        ),
+                    ThresholdSlider(
+                        label = stringResource(R.string.settings_charge_alert_threshold),
+                        valueText = stringResource(R.string.format_percent, state.chargeAlertThreshold),
                         value = state.chargeAlertThreshold.toFloat(),
                         onValueChange = { onPreviewChargeThreshold((round(it / 5f) * 5f).toInt()) },
                         onValueChangeFinished = onCommitChargeThreshold,
@@ -282,8 +290,9 @@ fun SettingsScreen(
                     onCheckedChange = onToggleTempAlert,
                 )
                 if (state.tempAlertEnabled) {
-                    Slider(
-                        modifier = Modifier.thresholdSemantics(stringResource(R.string.settings_temp_alert_threshold), tempThresholdText),
+                    ThresholdSlider(
+                        label = stringResource(R.string.settings_temp_alert_threshold),
+                        valueText = tempThresholdText,
                         value = state.tempAlertThreshold.toFloat(),
                         onValueChange = { onPreviewTempThreshold(round(it).toInt()) },
                         onValueChangeFinished = onCommitTempThreshold,
@@ -304,11 +313,9 @@ fun SettingsScreen(
                     onCheckedChange = onToggleLowAlert,
                 )
                 if (state.lowAlertEnabled) {
-                    Slider(
-                        modifier = Modifier.thresholdSemantics(
-                            stringResource(R.string.settings_low_alert_threshold),
-                            stringResource(R.string.format_percent, state.lowAlertThreshold),
-                        ),
+                    ThresholdSlider(
+                        label = stringResource(R.string.settings_low_alert_threshold),
+                        valueText = stringResource(R.string.format_percent, state.lowAlertThreshold),
                         value = state.lowAlertThreshold.toFloat(),
                         onValueChange = { onPreviewLowThreshold((round(it / 5f) * 5f).toInt()) },
                         onValueChangeFinished = onCommitLowThreshold,
@@ -563,11 +570,49 @@ private fun SettingToggleRow(
 }
 
 /**
- * Names a threshold slider and reports its real value ("80%", "40 °C") instead of the
- * position within the slider's range that TalkBack would otherwise announce.
+ * A threshold slider that accessibility services meet once, with its name, its real value ("80%", "40 °C") instead of
+ * the position within the range that TalkBack would otherwise announce, and the set-value action.
  */
-private fun Modifier.thresholdSemantics(label: String, valueText: String): Modifier =
-    semantics {
-        contentDescription = label
-        stateDescription = valueText
-    }
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ThresholdSlider(
+    label: String,
+    valueText: String,
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit,
+    valueRange: ClosedFloatingPointRange<Float>,
+    steps: Int,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Slider(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = Modifier.semantics {
+            contentDescription = label
+            stateDescription = valueText
+        },
+        onValueChangeFinished = onValueChangeFinished,
+        interactionSource = interactionSource,
+        thumb = { PlainSliderThumb(interactionSource) },
+        valueRange = valueRange,
+        steps = steps,
+    )
+}
+
+/**
+ * Material's slider thumb, drawn without a semantics node of its own. Material's `Thumb` paints itself with
+ * `background`, which puts such a node under the slider, and Compose then moves the slider's name off the slider onto a
+ * second accessibility node laid over it. Size, shape and colour are Material's.
+ */
+@Composable
+private fun PlainSliderThumb(interactionSource: InteractionSource) {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val dragged by interactionSource.collectIsDraggedAsState()
+    val color = SliderDefaults.colors().thumbColor
+    Spacer(
+        Modifier
+            .size(width = if (pressed || dragged) 2.dp else 4.dp, height = 44.dp)
+            .drawBehind { drawRoundRect(color, cornerRadius = CornerRadius(size.width / 2f)) },
+    )
+}

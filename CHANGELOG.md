@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Fixed
+- A screen left at its very end came back slightly short of it when Android recreated it; it now returns to where it was left.
+- Landscape at the largest font size: the Overview charge gauge can be seen whole.
+- Screen readers meet each alert threshold slider once, with its name and value together.
 - When stuck file providers hold every reader, a retry from one of them now says that no storage location can be opened yet, instead of suggesting another location.
 - A picked file's stream is closed once, however many parts of the import would close it, and the close is counted against the reader limit while it is inside the provider.
 - A snackbar message takes its own space under the page instead of covering it, so the text below a long message (for example on Settings under "Monitoring") stays readable.

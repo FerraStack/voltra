@@ -199,7 +199,7 @@ for language in en ru; do
             dev.voltra.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
         adb exec-out run-as dev.voltra tar -C files -cf - "ui-audit/$name" | tar -xf - -C "$output"
         grep -Fq 'OK (1 test)' "$log"
-        test "$(find "$output/ui-audit/$name" -name '*.png' | wc -l)" -eq 16
+        test "$(find "$output/ui-audit/$name" -name '*.png' | wc -l)" -eq 18
         echo "::endgroup::"
     done
 done
