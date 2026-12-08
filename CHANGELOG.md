@@ -6,9 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-### Changed
-- The monitoring and charge-limit notifications use the Ember Glow mark (charge ring and bolt) as their status bar icon.
-- The home-screen widget uses the Ember Glow colours: a deep olive card with lime and light-lime text, in both system themes. Layout and content are unchanged.
+## [1.1.0] - 2026-12-08
 
 ### Added
 - Local history backup and import for moving to a new phone without any cloud service: Settings → History & Data → Export backup / Import backup, through the Android file picker (no storage permission, no network; the pickers ask the system for on-device locations only, `EXTRA_LOCAL_ONLY`). The versioned plain-text format (`voltra-backup-YYYY-MM-DD.voltra`, with sample count and SHA-256 trailer) is documented in `docs/BACKUP_FORMAT.md`.
@@ -21,6 +19,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Sessions CSV export (`voltra-sessions-YYYY-MM-DD.csv`) for spreadsheets; the 1.0.0 sample CSV can also be imported (it has no integrity data, so a last row without a line ending is refused as cut short).
 - Backups the app itself writes always read back: the reader accepts every value the recorder can persist, and the writer refuses to export a sample the reader could not restore.
 - Settings: the theme and retention chips wrap instead of scrolling sideways (a long Russian label was cut off), and an import in progress shows a status line.
+
+### Changed
+- New Ember Glow launcher icon (a charge ring with a bolt), including the themed monochrome variant.
+- The monitoring and charge-limit notifications use the Ember Glow mark (charge ring and bolt) as their status bar icon.
+- The home-screen widget uses the Ember Glow colours: a deep olive card with lime and light-lime text, in both system themes. Layout and content are unchanged.
+- System Back on Health, History or Settings returns to Overview instead of leaving the app, and each tab keeps its scroll position.
+- A failed first battery reading shows an error with Retry instead of an endless spinner.
+- In Settings, a whole switch row is tappable, and sliders and section headings are named for screen readers.
+- The widget labels the health figure as an estimate ("Health ~94%").
+
+### Fixed
+- The home-screen widget no longer clips the battery level and details at small sizes, its picker preview shows the health estimate in full, and on Android 12+ a larger widget keeps temperature and health.
+- Literal `%%` no longer appears in explanatory texts.
+- Text cut off or pushed out of place with long Russian labels or large font sizes, chart labels off their grid lines, and an unavailable level shown as `−1%`.
+- Low contrast of dark-theme borders and chips and of the light-theme temperature readout, and several English and Russian wording errors.
 
 ### Not included
 - Password-based backup encryption is deferred; backups are plain text.

@@ -1,0 +1,7 @@
+Voltra v1.1.0:
+• New: export battery history to a .voltra file and import it with Merge (Settings → History & Data). Nothing is deleted; up to 19,999 rows are restored; rows past the retention limit are skipped. The file is not encrypted.
+• New: sessions export to CSV.
+• Ember Glow: new app and notification icons, widget colours.
+• Widget: level no longer cut off at small sizes.
+• Back returns to Overview; tabs keep scroll position.
+• Layout, contrast, accessibility and wording fixes.
