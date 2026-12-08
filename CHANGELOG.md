@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+- The app itself uses the Ember Glow colours of the launcher icon and widget: olive surfaces with a lime accent in the dark theme, pale olive with a darkened lime accent in the light theme, including the window background shown before the first frame and the colours of snackbars. Error, warning and the temperature, current and voltage chart colours are unchanged; layout and text are unchanged.
+
 ## [1.1.0] - 2026-12-08
 
 ### Added
