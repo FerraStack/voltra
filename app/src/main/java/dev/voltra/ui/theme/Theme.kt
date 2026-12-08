@@ -119,7 +119,7 @@ internal val LightExtendedColors = VoltraExtendedColors(
     chartTemperature = Color(0xFFC85D16),
     chartCurrent = Color(0xFF1B6678),
     chartVoltage = Color(0xFF5D4EA8),
-    gaugeTrack = Color(0xFFD2DBAA),
+    gaugeTrack = Color(0xFFD0D9A8),
     badgeContainer = Color(0xFFDDF590),
     badgeContent = Color(0xFF1F2D0B),
 )
