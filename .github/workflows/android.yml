@@ -281,6 +281,10 @@ jobs:
           for layout in phone-ru-light-font130 rail-ru-light-font100; do
             test -f "app/build/voltra-screenshots/14-snackbar-space-$layout.png"
           done
+          # The header and the longest message on the short landscape window at 200 % font, in both languages.
+          for frame in snackbar-header-short-ru-font200 snackbar-header-short-en-font200; do
+            test -f "app/build/voltra-screenshots/14-$frame.png"
+          done
           for case in en-light-font100 en-light-font130 en-dark-font100 en-dark-font130 \
                       ru-light-font100 ru-light-font130 ru-dark-font100 ru-dark-font130; do
             for frame in 1-appearance 2-history-and-data 3-history-and-data-reading 4-history-and-data-committing \

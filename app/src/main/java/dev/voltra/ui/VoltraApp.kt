@@ -432,29 +432,33 @@ fun VoltraApp(
         }
 
         // The header is its own slot: PageAboveSnackbar keeps it whole and gives the page, not the header, the space a
-        // snackbar takes on a short window.
+        // snackbar takes on a short window. On such a window (a phone turned sideways) the header is compact: no
+        // wordmark and a smaller title, so the header and the longest message both fit at 200 % font.
+        val compactHeader = maxHeight < 480.dp
         val header: @Composable () -> Unit = {
                 // Header
                 Row(
                     modifier = Modifier
                         .widthIn(max = 840.dp)
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                        .padding(horizontal = 20.dp, vertical = if (compactHeader) 6.dp else 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.brand_wordmark),
-                            color = MaterialTheme.colorScheme.primary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = 3.sp,
-                        )
+                        if (!compactHeader) {
+                            Text(
+                                text = stringResource(R.string.brand_wordmark),
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 3.sp,
+                            )
+                        }
                         Text(
                             text = stringResource(currentNav.headerRes),
                             color = MaterialTheme.colorScheme.onBackground,
-                            fontSize = 27.sp,
+                            fontSize = if (compactHeader) 20.sp else 27.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.semantics { heading() },
                         )
