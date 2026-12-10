@@ -89,6 +89,8 @@ data class Estimates(
     val sourceSpeeds: Map<Int, Double> = emptyMap(),
     val observedScreenOn: Int = 0,
     val observedScreenOff: Int = 0,
+    /** Charges of this phone that measure capacity: the set [capacityMah] is estimated from, before its last-10 cut. */
+    val qualifyingCharges: Int = 0,
 )
 
 data class BatterySnapshot(
@@ -383,7 +385,10 @@ class BatteryRepository internal constructor(
         val observations = stored.observations
         // Readings from different sources (this phone, an old phone's file) stay apart in every derived interval.
         val sessions = stored.sessions()
-        val capacity = Sessions.capacity(Sessions.group(stored.localObservations))
+        // The capacity estimate and its charge count both come from this phone's own rows, grouped once.
+        val localSessions = Sessions.group(stored.localObservations)
+        val capacity = Sessions.capacity(localSessions)
+        val qualifyingCharges = Sessions.qualifying(localSessions).size
         updateCapacityCache(capacity)
         val health = BatteryMath.health(capacity, designCapacity)
         BatteryWidget.update(app, reading) { health }
@@ -403,6 +408,7 @@ class BatteryRepository internal constructor(
                     .toMap(),
                 observedScreenOn = Sessions.observedScreenMinutes(observations, reading.time, true, stored.sources),
                 observedScreenOff = Sessions.observedScreenMinutes(observations, reading.time, false, stored.sources),
+                qualifyingCharges = qualifyingCharges,
             ),
             observations = observations,
             sessions = sessions,

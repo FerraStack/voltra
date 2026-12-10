@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       viewports:
-        description: "Viewports of the first matrix: some of 360x800 540x900 720x960 800x360, space separated, or none (default: all four)"
+        description: "Viewports of the first matrix: some of 360x800 540x900 600x900 720x960 800x360 840x960, space separated, or none (default: all six)"
         required: false
         default: ""
 
@@ -44,7 +44,8 @@ jobs:
   build:
     name: Test, lint, and build APKs
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # The hosted render runs six viewport matrices of twelve profiles plus the exercised paths and the widget host.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
         with:
@@ -170,6 +171,9 @@ jobs:
 
       - name: Test the emulator boot wait
         run: bash .github/scripts/test-wait-for-boot.sh
+
+      - name: Test the bounded stop of the emulator process
+        run: bash .github/scripts/test-stop-child.sh
 
       - name: Test the viewport check and the Robolectric prefetch
         run: bash .github/scripts/test-ci-scripts.sh

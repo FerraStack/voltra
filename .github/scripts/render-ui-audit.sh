@@ -15,11 +15,14 @@ emulator_log="$output/emulator.log"
 : >"$emulator_log"
 
 emulator_pid=
+# shellcheck source=stop-child.sh
+source "$(dirname "${BASH_SOURCE[0]}")/stop-child.sh"
 stop_emulator() {
     if [[ -n $emulator_pid ]]; then
         timeout 20 adb -s "$device" emu kill >/dev/null 2>&1 || true
-        kill "$emulator_pid" 2>/dev/null || true
-        wait "$emulator_pid" 2>/dev/null || true
+        # The recorded PID gets TERM, then KILL, and every wait is bounded (stop-child.sh, tested by
+        # test-stop-child.sh). A stuck emulator fails this cleanup with a message; it does not hold the job.
+        stop_child "$emulator_pid" 60 10 || echo "::error::the emulator process $emulator_pid could not be stopped" >&2
         emulator_pid=
     fi
 }
@@ -133,8 +136,10 @@ grep -Fq 'OK (2 tests)' "$log"
 test "$(find "$output/ui-audit/modality" -name '*.png' | wc -l)" -eq 4
 echo "::endgroup::"
 
-# The four viewports are the whole matrix; a manual run may name fewer in AUDIT_VIEWPORTS to look at one of them.
-viewports=${AUDIT_VIEWPORTS:-360x800 540x900 720x960 800x360}
+# The four named viewports and two intermediate widths: 600 dp is where the navigation rail starts, 840 dp is where
+# the content column reaches its cap and the Overview metrics go to four columns. A manual run may name fewer in
+# AUDIT_VIEWPORTS to look at one of them (check-viewports.sh accepts the same list).
+viewports=${AUDIT_VIEWPORTS:-360x800 540x900 600x900 720x960 800x360 840x960}
 if [[ $viewports == none ]]; then viewports=; fi
 for viewport in $viewports; do
     adb shell wm size "$viewport"
