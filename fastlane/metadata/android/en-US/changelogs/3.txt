@@ -1,0 +1,5 @@
+Voltra v1.2.0:
+• Ember Glow: the app's colours now match the launcher icon and widget, in both themes
+• The selected tab has a filled icon and a bold label, not only colour
+• Health: qualifying charges count only this phone's charges, like the capacity estimate
+• Fixes: header whole on short windows; screens return to their place after recreation; Overview gauge whole at large font in landscape; each alert slider read once; snackbars no longer cover text
