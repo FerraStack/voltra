@@ -950,17 +950,32 @@ class UiAuditScreenshotTest {
         }
     }
 
-    /** No line of [text] is punctuation alone: a lone full stop on its own line reads as a broken sentence (ru, 200 %). */
+    /**
+     * No line of [text] is punctuation alone: a lone full stop on its own line reads as a broken sentence (ru, 200 %).
+     * The text is read from the unmerged tree; the read waits, up to ten seconds, until the screen has composed it.
+     */
     private fun assertNoLonePunctuation(text: String) {
-        val lines = readSemantics { all ->
-            val node = all.single { it.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text == text }
-            val results = ArrayList<TextLayoutResult>()
-            node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(results)
-            val layout = results.single()
-            (0 until layout.lineCount).map { text.substring(layout.getLineStart(it), layout.getLineEnd(it)) }
-        }
-        for (line in lines) {
-            assertTrue("'$text' has a line of punctuation alone: '$line'", line.isBlank() || line.any { it.isLetterOrDigit() })
+        val deadline = SystemClock.uptimeMillis() + 10_000
+        while (true) {
+            val lines = readSemantics { all ->
+                val node = all.firstOrNull { it.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text == text }
+                if (node == null) {
+                    null
+                } else {
+                    val results = ArrayList<TextLayoutResult>()
+                    node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(results)
+                    val layout = results.single()
+                    (0 until layout.lineCount).map { text.substring(layout.getLineStart(it), layout.getLineEnd(it)) }
+                }
+            }
+            if (lines != null) {
+                for (line in lines) {
+                    assertTrue("'$text' has a line of punctuation alone: '$line'", line.isBlank() || line.any { it.isLetterOrDigit() })
+                }
+                return
+            }
+            assertTrue("'$text' is not on the Settings screen", SystemClock.uptimeMillis() < deadline)
+            SystemClock.sleep(50L)
         }
     }
 
