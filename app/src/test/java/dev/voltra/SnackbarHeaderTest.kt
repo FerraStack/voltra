@@ -52,7 +52,7 @@ class SnackbarHeaderTest {
                     PageAboveSnackbar(
                         hostState = hostState,
                         header = { Text("Overview", fontSize = 27.sp, modifier = Modifier.testTag("header")) },
-                        page = { modifier -> Box(modifier.testTag("page")) },
+                        page = { modifier -> Box(modifier.testTag("page")) {} },
                     )
                 }
             }
