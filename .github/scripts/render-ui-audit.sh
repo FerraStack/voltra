@@ -21,7 +21,8 @@ stop_emulator() {
     if [[ -n $emulator_pid ]]; then
         timeout 20 adb -s "$device" emu kill >/dev/null 2>&1 || true
         # The recorded PID gets TERM, then KILL, and every wait is bounded (stop-child.sh, tested by
-        # test-stop-child.sh). A stuck emulator fails this cleanup with a message; it does not hold the job.
+        # test-stop-child.sh). A stuck emulator gets an error annotation and the cleanup stops waiting at its bound;
+        # the exit status of this script is not changed by the cleanup, so the audit steps decide the job's result.
         stop_child "$emulator_pid" 60 10 || echo "::error::the emulator process $emulator_pid could not be stopped" >&2
         emulator_pid=
     fi

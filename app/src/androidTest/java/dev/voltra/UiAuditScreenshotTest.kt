@@ -610,7 +610,7 @@ class UiAuditScreenshotTest {
             val density = activity.resources.displayMetrics.density
             val frame = FrameLayout(target).apply {
                 // The app's current window backgrounds (Ember Glow, mirrors VoltraDarkColorScheme and VoltraLightColorScheme).
-        setBackgroundColor(if (dark) 0xff0C1304.toInt() else 0xffF7F9EA.toInt())
+        setBackgroundColor(themeBackground(dark))
                 addView(hostView, FrameLayout.LayoutParams(1, 1, Gravity.CENTER))
             }
             container = frame
@@ -1525,7 +1525,14 @@ class UiAuditScreenshotTest {
         }
     }
 
+    /**
+     * The window background of a theme, the one shared value for the hosted screens and the widget frames: Ember Glow,
+     * mirrors VoltraDarkColorScheme and VoltraLightColorScheme.
+     */
+    private fun themeBackground(dark: Boolean): Int = if (dark) 0xff0C1304.toInt() else 0xffF7F9EA.toInt()
+
     private fun drawWidgetFrames(reading: Reading, dark: Boolean) = onMain {
+        val background = themeBackground(dark)
         for ((width, height) in listOf(110 to 72, 128 to 82, 145 to 91, 162 to 101, 180 to 110)) {
             val host = FrameLayout(activity)
             val live = BatteryWidget.buildViews(activity, reading, height) { 94 }.apply(activity, host)
@@ -1538,8 +1545,15 @@ class UiAuditScreenshotTest {
                 view.layout(0, 0, width, height)
                 val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(bitmap)
-                canvas.drawColor(if (dark) 0xff101713.toInt() else 0xfff4f7f3.toInt())
+                canvas.drawColor(background)
                 view.draw(canvas)
+                // The card is rounded, so each corner of the frame must show the window background, not the card.
+                for ((x, y) in listOf(0 to 0, width - 1 to 0, 0 to height - 1, width - 1 to height - 1)) {
+                    val pixel = bitmap.getPixel(x, y)
+                    check(pixel == background) {
+                        "widget-$surface-${width}x$height corner ($x, $y) is ${Integer.toHexString(pixel)}, not ${Integer.toHexString(background)}"
+                    }
+                }
                 save("widget-$surface-${width}x$height", bitmap)
             }
         }

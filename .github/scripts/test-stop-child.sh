@@ -15,17 +15,31 @@ fail() {
     failures=$((failures + 1))
 }
 
+# Waits, up to 5 s, until the process ignores TERM (bit 15 of its SigIgn mask). Returns 1 if the bit never shows.
+wait_until_ignores_term() {
+    local sigign i
+    for ((i = 0; i < 50; i++)); do
+        sigign=$(awk '/^SigIgn:/ {print $2}' "/proc/$1/status" 2>/dev/null || true)
+        if [[ -n $sigign ]] && (((16#$sigign >> 14) & 1)); then return 0; fi
+        sleep 0.1
+    done
+    return 1
+}
+
+# Prints the state letter of PID from /proc (R, S, Z, ...), or "gone" when there is no such process.
+state_of() {
+    local stat
+    stat=$(cat "/proc/$1/stat" 2>/dev/null) || { echo gone; return 0; }
+    stat=${stat##*) }
+    echo "${stat%% *}"
+}
+
 # 1. A slow child that ignores TERM. `exec` keeps the same PID, and an ignored signal stays ignored across exec, so
 #    only KILL can stop it. The stop must escalate, warn, and return well inside grace + kill budget.
 bash -c 'trap "" TERM; exec sleep 600' >/dev/null 2>&1 &
 slow=$!
-# Wait until the child really ignores TERM (bit 15 of its SigIgn mask), or a TERM sent too early kills it and the
-# escalation below is never tested. The loop is bounded; if the bit never shows, the checks below fail.
-for _ in $(seq 50); do
-    sigign=$(awk '/^SigIgn:/ {print $2}' "/proc/$slow/status" 2>/dev/null || true)
-    if [[ -n $sigign ]] && (((16#$sigign >> 14) & 1)); then break; fi
-    sleep 0.1
-done
+# Wait until the child really ignores TERM, or a TERM sent too early kills it and the escalation is never tested.
+wait_until_ignores_term "$slow" || fail "the slow child never ignored TERM, so the escalation is not tested"
 started=$SECONDS
 if stop_child "$slow" 1 5 2>"$scratch/slow.err"; then :; else fail "a child that ignores TERM was not stopped by KILL: $(cat "$scratch/slow.err")"; fi
 elapsed=$((SECONDS - started))
@@ -42,31 +56,59 @@ elapsed=$((SECONDS - started))
 if ((elapsed > 2)); then fail "a child that exits on TERM took $elapsed s to stop"; fi
 if [[ -s $scratch/prompt.err ]]; then fail "a child that exits on TERM printed: $(cat "$scratch/prompt.err")"; fi
 
-# 3. A child that has already exited but is not reaped yet (a zombie). It counts as gone, and `wait` reaps it.
-sh -c 'exit 0' &
-zombie=$!
-sleep 0.5
+# 3. A child that has exited but is not reaped (a zombie). It counts as gone. Bash reaps its own background jobs as
+#    soon as they exit, so the zombie is made by a shell this script does not wait for: the middle shell starts an
+#    exiting child, prints both PIDs, and becomes `sleep` (same PID), which never reaps it. The poll ends as soon as
+#    the child is Z; its bound is 5 s.
+read -r parent zombie < <(sh -c 'sh -c "exit 0" & echo "$$ $!"; exec sleep 600')
+for ((i = 0; i < 50; i++)); do
+    [[ $(state_of "$zombie") == Z ]] && break
+    sleep 0.1
+done
+if [[ $(state_of "$zombie") != Z ]]; then fail "the exited child did not become a zombie within 5 s"; fi
 if ! child_alive "$zombie"; then :; else fail "an exited child that is not reaped is reported alive"; fi
 started=$SECONDS
 stop_child "$zombie" 5 5 2>"$scratch/zombie.err" || fail "an exited child was not reported stopped"
 if ((SECONDS - started > 2)); then fail "a zombie took too long to stop"; fi
+if [[ -s $scratch/zombie.err ]]; then fail "a zombie printed: $(cat "$scratch/zombie.err")"; fi
+kill "$parent" 2>/dev/null || true
 
-# 4. A PID that does not exist is gone at once and returns 0, with no `wait` error.
-stop_child 999999 1 1 2>"$scratch/none.err" || fail "a missing PID was not reported stopped"
+# 4. A PID that does not exist is gone at once and returns 0. The PID is one this script started and reaped, so it
+#    cannot be another process's PID.
+sh -c 'exit 0' &
+reaped=$!
+wait "$reaped"
+stop_child "$reaped" 1 1 2>"$scratch/none.err" || fail "a reaped PID was not reported stopped"
+if [[ -s $scratch/none.err ]]; then fail "a reaped PID printed: $(cat "$scratch/none.err")"; fi
 
-# 5. The failure path: a process that is still alive after KILL makes the stop return 1 and say so, within the
-#    budget. No real process survives KILL here, so the liveness check is replaced for this case only; the original
-#    is kept under another name and put back afterwards.
-eval "$(declare -f child_alive | sed '1s/^child_alive /child_alive_original /')"
-child_alive() { return 0; }
-started=$SECONDS
-if stop_child 999998 1 1 2>"$scratch/stuck.err"; then
-    fail "a process that survives KILL was reported stopped"
+# 5. The failure path. No process can survive KILL, so this case stubs KILL for one child this script started: that
+#    child ignores TERM, the stubbed KILL is counted and never sent, and the stop must return 1 and say so within the
+#    budget. The stub only matches -KILL; every other signal is the builtin. The child is killed for real afterwards.
+bash -c 'trap "" TERM; exec sleep 600' >/dev/null 2>&1 &
+stubborn=$!
+kill_sent=0
+if wait_until_ignores_term "$stubborn"; then
+    kill() {
+        if [[ ${1:-} == -KILL ]]; then
+            kill_sent=$((kill_sent + 1))
+            return 0
+        fi
+        builtin kill "$@"
+    }
+    started=$SECONDS
+    if stop_child "$stubborn" 1 1 2>"$scratch/stuck.err"; then
+        fail "a process that survives KILL was reported stopped"
+    fi
+    unset -f kill
+    elapsed=$((SECONDS - started))
+    if ((kill_sent != 1)); then fail "KILL was attempted $kill_sent times for a process that ignores TERM, expected once"; fi
+    if ((elapsed > 4)); then fail "the stop of a process that survives KILL took $elapsed s; the bound is 1 s + 1 s"; fi
+    if ! grep -q 'still running' "$scratch/stuck.err"; then fail "a process that survives KILL was not reported: $(cat "$scratch/stuck.err")"; fi
+else
+    fail "the stubborn child never ignored TERM, so the failure path is not tested"
 fi
-eval "$(declare -f child_alive_original | sed '1s/^child_alive_original /child_alive /')"
-elapsed=$((SECONDS - started))
-if ((elapsed > 4)); then fail "the stop of a process that survives KILL took $elapsed s; the bound is 1 s + 1 s"; fi
-if ! grep -q 'still running' "$scratch/stuck.err"; then fail "a process that survives KILL was not reported: $(cat "$scratch/stuck.err")"; fi
+builtin kill -KILL "$stubborn" 2>/dev/null || true
+wait "$stubborn" 2>/dev/null || true
 
 if ((failures > 0)); then
     echo "$failures check(s) failed"

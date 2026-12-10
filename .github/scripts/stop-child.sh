@@ -15,7 +15,8 @@
 child_alive() {
     local stat
     if [[ -r /proc/$1/stat ]]; then
-        stat=$(<"/proc/$1/stat") || return 1
+        # cat, not a redirect: a process reaped between the test above and this read must not print an error.
+        stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
         # The state is the field after the command name, which is in parentheses and may hold spaces.
         case ${stat##*) } in
             Z* | X*) return 1 ;;
