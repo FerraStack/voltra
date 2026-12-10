@@ -7,13 +7,19 @@ import android.os.BatteryManager
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.core.app.ActivityScenario
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import dev.voltra.ui.NavDestination
@@ -23,6 +29,7 @@ import dev.voltra.ui.importRefusedText
 import dev.voltra.ui.theme.VoltraTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -168,5 +175,59 @@ class SnackbarSpaceTest {
     fun aRetryFromABusyProviderIsToldThatNoLocationCanBeOpened() {
         // "test.a" holds two of the four stuck reads: with the total used up, picking another location would not help.
         pickWhileEveryReaderIsBusy("test.a")
+    }
+
+    /**
+     * The text is laid out whole: the layout did not overflow the height it was given, and its last line ends inside it.
+     * A line that is cut by a snackbar or a header is measured here, not by the bounds of its box.
+     */
+    private fun assertWhole(what: String, node: SemanticsNode) {
+        val results = ArrayList<TextLayoutResult>()
+        node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(results)
+        val layout = checkNotNull(results.singleOrNull()) { "$what has no text layout" }
+        val last = layout.lineCount - 1
+        assertFalse("$what overflows the ${layout.size.height} px it was given", layout.didOverflowHeight)
+        assertTrue(
+            "$what: its last line ends at ${layout.getLineBottom(last)} px, below the ${layout.size.height} px it was given",
+            layout.getLineBottom(last) <= layout.size.height + 1f,
+        )
+    }
+
+    /** The real Settings header and the longest refusal on the same window: both whole, and one above the other. */
+    private fun assertTheHeaderAndTheMessageAreWhole(frame: String, header: Int) {
+        val message = pickWhileEveryReaderIsBusy("test.c")
+        // The title is the one node with this text that the heading modifier marks (the rail item may share the text).
+        val title = composeRule.onAllNodesWithText(string(header)).fetchSemanticsNodes()
+            .single { SemanticsProperties.Heading in it.config }
+        val shown = composeRule.onNodeWithText(message).fetchSemanticsNode()
+        assertWhole("the header", title)
+        assertWhole("the message", shown)
+        val root = composeRule.onRoot().fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "the header ends at ${title.boundsInRoot.bottom}, below the message at ${shown.boundsInRoot.top}",
+            title.boundsInRoot.bottom <= shown.boundsInRoot.top + 1f,
+        )
+        assertTrue(
+            "the message ends at ${shown.boundsInRoot.bottom}, below the window at ${root.bottom}",
+            shown.boundsInRoot.bottom <= root.bottom + 1f,
+        )
+        System.getProperty("voltra.screenshotDir")?.let { directory ->
+            File(directory).mkdirs()
+            captureScreenRoboImage(File(directory, "$frame.png").path)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "ru-w800dp-h360dp-land-notnight-mdpi")
+    fun onTheShortLandscapeWindowAtLargeTextTheRussianHeaderAndTheLongestMessageAreWhole() {
+        RuntimeEnvironment.setFontScale(2f)
+        assertTheHeaderAndTheMessageAreWhole("14-snackbar-header-short-ru-font200", R.string.header_settings)
+    }
+
+    @Test
+    @Config(qualifiers = "en-w800dp-h360dp-land-notnight-mdpi")
+    fun onTheShortLandscapeWindowAtLargeTextTheEnglishHeaderAndTheLongestMessageAreWhole() {
+        RuntimeEnvironment.setFontScale(2f)
+        assertTheHeaderAndTheMessageAreWhole("14-snackbar-header-short-en-font200", R.string.header_settings)
     }
 }

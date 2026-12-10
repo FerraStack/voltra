@@ -1,6 +1,5 @@
 package dev.voltra.ui.screens
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,7 +12,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -49,7 +47,6 @@ import dev.voltra.ui.components.NoteText
 import dev.voltra.ui.components.Panel
 import dev.voltra.ui.components.SectionLabel
 import dev.voltra.ui.components.SectionTitle
-import dev.voltra.ui.theme.LocalVoltraColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -65,7 +62,6 @@ fun OverviewScreen(
     pageHeight: Dp = Dp.Infinity,
 ) {
     val context = LocalContext.current
-    val extended = LocalVoltraColors.current
     val reading = snapshot.reading
     val estimate = snapshot.estimates
     val observations = snapshot.observations
@@ -152,14 +148,13 @@ fun OverviewScreen(
                                 )
                             }
                         }
+                        // Plain text, no pill: the pill's contrast came from its own container, which was too close to
+                        // the panel to read. The text keeps the primary colour the app uses for its key figures.
                         Text(
                             text = stringResource(R.string.live_badge),
-                            color = extended.badgeContent,
+                            color = MaterialTheme.colorScheme.primary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .background(extended.badgeContainer, RoundedCornerShape(50))
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
                         )
                     }
 

@@ -85,7 +85,7 @@ fun HealthScreen(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = stringResource(R.string.health_summary_detail, sessions.count { it.capacity != null }),
+                    text = stringResource(R.string.health_summary_detail, estimate.qualifyingCharges),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 20.sp,
                     fontSize = 14.sp,

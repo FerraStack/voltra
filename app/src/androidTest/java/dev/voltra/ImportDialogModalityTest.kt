@@ -4,6 +4,8 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyCharacterMap
@@ -20,6 +22,7 @@ import dev.voltra.ui.NavDestination
 import dev.voltra.ui.VoltraUiState
 import dev.voltra.ui.VoltraViewModel
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -122,8 +125,7 @@ class ImportDialogModalityTest {
 
             tap(target.centerX(), target.centerY())
             await("$name: the touch outside did not close the summary") { states.value.importPreview == null }
-            SystemClock.sleep(SETTLE_MS)
-            idle()
+            settle("$name: the touch outside")
             assertEquals("$name: the touch reached the screen behind the summary", before, background())
 
             // Control: the same touch at the same place does work the control without the summary.
@@ -172,8 +174,7 @@ class ImportDialogModalityTest {
             screenshot("$name-keyboard-focus-in-dialog")
             press(KeyEvent.KEYCODE_ENTER)
             await("$name: Enter on Cancel did not close the summary") { states.value.importPreview == null }
-            SystemClock.sleep(SETTLE_MS)
-            idle()
+            settle("$name: Enter on Cancel")
             assertEquals("$name: Enter reached the screen behind the summary", before, background())
 
             // Control: without the summary the same keys reach the screen's own controls and work them.
@@ -276,8 +277,15 @@ class ImportDialogModalityTest {
         }
     }
 
-    private companion object {
-        /** Lets a delivery that should not happen have time to happen before the screen is judged. */
-        const val SETTLE_MS = 500L
+    /**
+     * Returns once everything the main thread had queued before this call has run, and the windows are idle. A touch or
+     * a key that the summary did not take has reached the screen behind it by then, so the screen is judged on what it
+     * actually did. The wait is observable (a marker posted to the main thread must run) and bounded by [await].
+     */
+    private fun settle(what: String) {
+        val ran = AtomicBoolean(false)
+        Handler(Looper.getMainLooper()).post { ran.set(true) }
+        await("$what: the main thread did not run its queue") { ran.get() }
+        idle()
     }
 }

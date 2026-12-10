@@ -141,6 +141,7 @@ class UiAuditScreenshotTest {
             captureAfter("07-health-estimate-warning", activity.getString(R.string.health_over_100_warning), scroll = true)
 
             select(NavDestination.SETTINGS)
+            assertNoLonePunctuation(activity.getString(R.string.settings_charge_alert_desc))
             checkSlider("08-settings-charge", R.string.settings_charge_alert_threshold, "85%", 90f, "90%")
             captureAfter("09-settings-reset-copy", activity.getString(R.string.settings_temp_alert_desc), scroll = true)
             checkSlider(
@@ -323,15 +324,17 @@ class UiAuditScreenshotTest {
                 runCatching { control(switchTitle) { it.isCheckable }.isChecked == wasChecked }.getOrDefault(false)
             }
 
-            // Export and clear buttons keep equal heights with whole labels.
+            // Export and clear are stacked, full-width buttons (SettingsScreen.kt, History & Data): they share one width
+            // and every label is whole. They no longer share a row, so equal height is not asserted: a label that wraps
+            // makes its own button taller.
             scrollToEdge(top = false)
             show(exportLabel, scroll = true, exact = true)
             show(clearLabel, scroll = true, exact = true)
             val exportButton = control(exportLabel, exact = true) { it.isClickable && !it.isCheckable }
             val clearButton = control(clearLabel, exact = true) { it.isClickable && !it.isCheckable }
             assertTrue(
-                "Export and clear buttons differ in height: ${bounds(exportButton).height()} vs ${bounds(clearButton).height()}",
-                abs(bounds(exportButton).height() - bounds(clearButton).height()) <= 1,
+                "Export and clear buttons differ in width: ${bounds(exportButton).width()} vs ${bounds(clearButton).width()}",
+                abs(bounds(exportButton).width() - bounds(clearButton).width()) <= 1,
             )
             for (label in listOf(
                 R.string.action_export_backup, R.string.action_import_backup, R.string.action_export_csv,
@@ -606,7 +609,8 @@ class UiAuditScreenshotTest {
             val compact = SizeF(260f, 80f)
             val density = activity.resources.displayMetrics.density
             val frame = FrameLayout(target).apply {
-                setBackgroundColor(if (dark) 0xff101713.toInt() else 0xfff4f7f3.toInt())
+                // The app's current window backgrounds (Ember Glow, mirrors VoltraDarkColorScheme and VoltraLightColorScheme).
+        setBackgroundColor(themeBackground(dark))
                 addView(hostView, FrameLayout.LayoutParams(1, 1, Gravity.CENTER))
             }
             container = frame
@@ -946,6 +950,35 @@ class UiAuditScreenshotTest {
         }
     }
 
+    /**
+     * No line of [text] is punctuation alone: a lone full stop on its own line reads as a broken sentence (ru, 200 %).
+     * The text is read from the unmerged tree; the read waits, up to ten seconds, until the screen has composed it.
+     */
+    private fun assertNoLonePunctuation(text: String) {
+        val deadline = SystemClock.uptimeMillis() + 10_000
+        while (true) {
+            val lines = readSemantics { all ->
+                val node = all.firstOrNull { it.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text == text }
+                if (node == null) {
+                    null
+                } else {
+                    val results = ArrayList<TextLayoutResult>()
+                    node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(results)
+                    val layout = results.single()
+                    (0 until layout.lineCount).map { text.substring(layout.getLineStart(it), layout.getLineEnd(it)) }
+                }
+            }
+            if (lines != null) {
+                for (line in lines) {
+                    assertTrue("'$text' has a line of punctuation alone: '$line'", line.isBlank() || line.any { it.isLetterOrDigit() })
+                }
+                return
+            }
+            assertTrue("'$text' is not on the Settings screen", SystemClock.uptimeMillis() < deadline)
+            SystemClock.sleep(50L)
+        }
+    }
+
     /** The same text in the old two-line layout (maxLines 2, ellipsis at the end), or without that cap. */
     private fun staticLaidOut(text: String, paint: TextPaint, width: Int, maxLines: Int): LaidOut {
         val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
@@ -1267,6 +1300,8 @@ class UiAuditScreenshotTest {
         val start = sample(NOW - 30 * 60_000L, 84, 32f, currentsMa?.second?.times(1000) ?: -420_000)
         val end = sample(NOW - 5 * 60_000L, 82, 33f, currentsMa?.third?.times(1000) ?: -420_000)
         val oldest = sample(NOW - 24 * 60 * 60_000L + 5_000L, 92, 23f, currentsMa?.first?.times(1000) ?: -420_000)
+        val sessions = listOf(BatterySession(start, end, charging = false, sampleCount = 2, peakTemperature = 33f)) +
+            (if (charges) chargingSessions() else emptyList())
         return BatterySnapshot(
             reading = Reading(
                 level = 100, charging = false, full = false, plugged = false, screenOn = true,
@@ -1279,10 +1314,10 @@ class UiAuditScreenshotTest {
                 remainingMinutes = 332, capacityMah = capacityMah, healthPercent = capacityMah?.let { 108 },
                 screenOnMinutes = 284, screenOffMinutes = 519, dischargeSpeed = 6.2,
                 observedScreenOn = 57, observedScreenOff = 183,
+                qualifyingCharges = sessions.count { it.capacity != null },
             ),
             observations = listOf(oldest, start, end),
-            sessions = listOf(BatterySession(start, end, charging = false, sampleCount = 2, peakTemperature = 33f)) +
-                (if (charges) chargingSessions() else emptyList()),
+            sessions = sessions,
             retentionDays = 30,
         )
     }
@@ -1490,7 +1525,14 @@ class UiAuditScreenshotTest {
         }
     }
 
+    /**
+     * The window background of a theme, the one shared value for the hosted screens and the widget frames: Ember Glow,
+     * mirrors VoltraDarkColorScheme and VoltraLightColorScheme.
+     */
+    private fun themeBackground(dark: Boolean): Int = if (dark) 0xff0C1304.toInt() else 0xffF7F9EA.toInt()
+
     private fun drawWidgetFrames(reading: Reading, dark: Boolean) = onMain {
+        val background = themeBackground(dark)
         for ((width, height) in listOf(110 to 72, 128 to 82, 145 to 91, 162 to 101, 180 to 110)) {
             val host = FrameLayout(activity)
             val live = BatteryWidget.buildViews(activity, reading, height) { 94 }.apply(activity, host)
@@ -1503,8 +1545,15 @@ class UiAuditScreenshotTest {
                 view.layout(0, 0, width, height)
                 val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(bitmap)
-                canvas.drawColor(if (dark) 0xff101713.toInt() else 0xfff4f7f3.toInt())
+                canvas.drawColor(background)
                 view.draw(canvas)
+                // The card is rounded, so each corner of the frame must show the window background, not the card.
+                for ((x, y) in listOf(0 to 0, width - 1 to 0, 0 to height - 1, width - 1 to height - 1)) {
+                    val pixel = bitmap.getPixel(x, y)
+                    check(pixel == background) {
+                        "widget-$surface-${width}x$height corner ($x, $y) is ${Integer.toHexString(pixel)}, not ${Integer.toHexString(background)}"
+                    }
+                }
                 save("widget-$surface-${width}x$height", bitmap)
             }
         }

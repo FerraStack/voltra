@@ -205,15 +205,19 @@ internal fun VoltraNavigationRail(selected: NavDestination, onSelect: (NavDestin
 
 /**
  * A page with the snackbar below it, not over it: while a message shows, the page ends above it, so the message never
- * hides what the page says. Shared with the tests that render the app's own chrome.
+ * hides what the page says. The [header] is laid out first at its own height and is never weighted, so a long message
+ * on a short window takes the page's space and the header stays whole; the message itself keeps its full height.
+ * Shared with the tests that render the app's own chrome.
  */
 @Composable
 internal fun PageAboveSnackbar(
     hostState: SnackbarHostState,
     modifier: Modifier = Modifier,
+    header: @Composable () -> Unit = {},
     page: @Composable (Modifier) -> Unit,
 ) {
     Column(modifier = modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        header()
         page(Modifier.weight(1f))
         SnackbarHost(hostState)
     }
@@ -419,38 +423,42 @@ fun VoltraApp(
     ) {
         val useRail = maxWidth >= 600.dp
         val largeText = LocalDensity.current.fontScale >= 1.5f
+        // Four columns only where the content column reaches its 840 dp cap (the rail takes the rest of the width): at
+        // 720 dp the cards are too narrow for a word such as «Повышенное» in Russian, so that width gets two.
         val metricColumns = when {
-            maxWidth >= 720.dp -> if (largeText) 2 else 4
+            maxWidth >= 840.dp -> if (largeText) 2 else 4
             largeText -> 1
             else -> 2
         }
 
-        val body: @Composable (Modifier) -> Unit = { contentModifier ->
-            Column(
-                modifier = contentModifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
+        // The header is its own slot: PageAboveSnackbar keeps it whole and gives the page, not the header, the space a
+        // snackbar takes on a short window. On such a window (a phone turned sideways) the header is compact: no
+        // wordmark and a smaller title, so the header and the longest message both fit at 200 % font.
+        val compactHeader = maxHeight < 480.dp
+        val header: @Composable () -> Unit = {
                 // Header
                 Row(
                     modifier = Modifier
                         .widthIn(max = 840.dp)
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                        .padding(horizontal = 20.dp, vertical = if (compactHeader) 6.dp else 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.brand_wordmark),
-                            color = MaterialTheme.colorScheme.primary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = 3.sp,
-                        )
+                        if (!compactHeader) {
+                            Text(
+                                text = stringResource(R.string.brand_wordmark),
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 3.sp,
+                            )
+                        }
                         Text(
                             text = stringResource(currentNav.headerRes),
                             color = MaterialTheme.colorScheme.onBackground,
-                            fontSize = 27.sp,
+                            fontSize = if (compactHeader) 20.sp else 27.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.semantics { heading() },
                         )
@@ -471,7 +479,13 @@ fun VoltraApp(
                         }
                     }
                 }
+        }
 
+        val body: @Composable (Modifier) -> Unit = { contentModifier ->
+            Column(
+                modifier = contentModifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                     val pageHeight = maxHeight
                     when (state.selectedTab) {
@@ -573,6 +587,7 @@ fun VoltraApp(
                             .weight(1f)
                             .padding(innerPadding)
                             .consumeWindowInsets(innerPadding),
+                        header = header,
                         page = body,
                     )
                 }
@@ -590,6 +605,7 @@ fun VoltraApp(
                     modifier = Modifier
                         .padding(innerPadding)
                         .consumeWindowInsets(innerPadding),
+                    header = header,
                     page = body,
                 )
             }

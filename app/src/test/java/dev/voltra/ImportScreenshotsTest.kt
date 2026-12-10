@@ -492,6 +492,7 @@ class ImportScreenshotsTest(
             assertEquals(6, repository.importHistory(backup, now = now).stored)
             val restored = repository.snapshot(record = false)
             assertEquals("a restored history does not decide the estimate", null, restored.estimates.healthPercent)
+            assertEquals("a restored history has no charge of this phone", 0, restored.estimates.qualifyingCharges)
 
             // A phone with its own charges, then the same import.
             repository.clear()
@@ -509,6 +510,7 @@ class ImportScreenshotsTest(
             val merged = repository.snapshot(record = false)
             assertEquals(90, merged.estimates.healthPercent)
             assertEquals("both phones' charges are in the history", 4, merged.sessions.count { it.capacity != null })
+            assertEquals("the count is this phone's charges only", 2, merged.estimates.qualifyingCharges)
 
             var shown by mutableStateOf(merged)
             scenario!!.onActivity { activity ->
@@ -530,6 +532,7 @@ class ImportScreenshotsTest(
             }
             composeRule.waitForIdle()
             composeRule.onNodeWithText(string(R.string.format_percent, 90)).assertIsDisplayed()
+            composeRule.onNodeWithText(string(R.string.health_summary_detail, 2)).assertIsDisplayed()
             frame("15-health-after-import")
             composeRule.onNodeWithText(string(R.string.capacity_chart_range, 2800, 3600, 4)).performScrollTo().assertIsDisplayed()
             frame("16-health-capacity-history-after-import")
@@ -537,6 +540,8 @@ class ImportScreenshotsTest(
             composeRule.waitForIdle()
             composeRule.onNodeWithText(string(R.string.health_of_design_capacity)).performScrollTo().assertIsDisplayed()
             composeRule.onNodeWithText(string(R.string.format_percent, 90)).assertDoesNotExist()
+            // Imported charges are shown in History, never counted as this phone's qualifying charges.
+            composeRule.onNodeWithText(string(R.string.health_summary_detail, 0)).assertIsDisplayed()
             frame("17-health-restored-on-a-new-phone")
 
             scenario!!.onActivity { activity ->

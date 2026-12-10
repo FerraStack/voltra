@@ -155,8 +155,11 @@ object Sessions {
         return if (minutes > 0) change * 60.0 / minutes else null
     }
 
+    /** The charges that measure capacity: the set [capacity] is estimated from, and the count the Health screen shows. */
+    fun qualifying(sessions: List<BatterySession>): List<BatterySession> = sessions.filter { it.capacity != null }
+
     fun capacity(sessions: List<BatterySession>): Int? {
-        val values = sessions
+        val values = qualifying(sessions)
             .mapNotNull { session -> session.capacity?.let { it to (session.end.level - session.start.level) } }
             .takeLast(10)
             .sortedBy { it.first }
